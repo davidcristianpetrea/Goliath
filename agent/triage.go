@@ -318,6 +318,26 @@ func (t *ToolSet) SetTriageClient(c TriageClient) { t.triage = c }
 func (w *Worker) SetTriageClient(c TriageClient)  { w.triage = c }
 func (p *Planner) SetTriageClient(c TriageClient) { p.triage = c }
 
+// SetTriageClientResolver wires a dynamic per-run resolver so toggling
+// triage_profile_id in settings takes effect on the next worker/planner run
+// without requiring cached task agents to be rebuilt.
+func (w *Worker) SetTriageClientResolver(fn func() TriageClient)  { w.triageFn = fn }
+func (p *Planner) SetTriageClientResolver(fn func() TriageClient) { p.triageFn = fn }
+
+func (w *Worker) triageClient() TriageClient {
+	if w.triageFn != nil {
+		return w.triageFn()
+	}
+	return w.triage
+}
+
+func (p *Planner) triageClient() TriageClient {
+	if p.triageFn != nil {
+		return p.triageFn()
+	}
+	return p.triage
+}
+
 // triageDuplicate asks the client about the finding being registered, against the
 // task's already registered findings. Ordering and truncation keep the question
 // bounded: newest findings first (a duplicate of a fresh finding is the common case).

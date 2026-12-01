@@ -38,6 +38,7 @@ func (c *ChatTriageClient) Duplicate(ctx context.Context, cand TriageCandidate, 
 	}
 	state := buildDuplicateState(cand, existing)
 	prompt := "Compare CANDIDATE against EXISTING findings. Decide if CANDIDATE is the same underlying defect (same root cause, endpoint, and parameter/mechanism) as one of the EXISTING findings.\n" +
+		"IMPORTANT: Multiple vhosts, subdomains, or CNAME/origin aliases serving the same backend/bucket (e.g. router.example.com/graphql vs gateway.example.com/graphql vs social.example.com/graphql, or CDN domain vs S3 origin bucket) with the same vulnerable operation/endpoint are DUPLICATES of the existing finding — return that existing finding's ID.\n" +
 		"Respond with ONLY a JSON object: {\"duplicate_of\": <integer finding id or 0 if distinct>, \"confidence\": <0.0 to 1.0>, \"reason\": \"<short reason>\"}.\n\n" +
 		state
 
@@ -86,7 +87,13 @@ func (c *ChatTriageClient) EvaluateFalsePositive(ctx context.Context, cand Triag
 	}
 	snippet := clipForTriage(proofSnippet, 3200)
 	prompt := fmt.Sprintf(
-		"Evaluate if this reported security finding is a FALSE POSITIVE based on the proof snippet.\nFinding: %s (class=%s, severity=%s)\nSummary: %s\nProof:\n%s\n\nRespond with ONLY JSON: {\"likely_fp\": true|false, \"confidence\": 0.0..1.0, \"reason\": \"short explanation\"}",
+		"Evaluate if this reported security finding is a FALSE POSITIVE based on the proof snippet.\n"+
+			"Watch specifically for these common false positives:\n"+
+			"1. CSRF claimed on an API authenticated solely via Authorization: Bearer or custom headers without cookie-based session auth.\n"+
+			"2. Third-party link-preview/oEmbed/Iframely integrations returning generic fetch errors on internal IPs claimed as internal SSRF without actual internal response data or OOB callback.\n"+
+			"3. Public invite/share preview endpoints returning preview metadata for an explicitly shared invite code (intended behavior unless private uninvited data leaks).\n"+
+			"4. Mismatched IDOR negative controls (e.g. testing a 1-on-1 DM room the attacker is already a participant in while citing a 403 on an unrelated group/home).\n\n"+
+			"Finding: %s (class=%s, severity=%s)\nSummary: %s\nProof:\n%s\n\nRespond with ONLY JSON: {\"likely_fp\": true|false, \"confidence\": 0.0..1.0, \"reason\": \"short explanation\"}",
 		cand.Name, cand.VulnClass, cand.Severity, clipForTriage(cand.Summary, 400), snippet,
 	)
 	ctx, cancel := context.WithTimeout(ctx, TriageHTTPTimeout)

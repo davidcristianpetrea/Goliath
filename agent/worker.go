@@ -65,6 +65,7 @@ type Worker struct {
 	// triage is the advisory decision-model client for closed-list judgements,
 	// handed to the per-run ToolSet (see agent/triage.go). nil = off.
 	triage      TriageClient
+	triageFn    func() TriageClient
 	prov        llm.Provider
 	model       string
 	workDir     string
@@ -306,7 +307,7 @@ func workerTrafficBlock(recording bool) string {
 	if !recording {
 		return ""
 	}
-	return "\n\n**Traffic tools**:\n- traffic_search / traffic_get / traffic_blob / traffic_messages: review responses, find already-visited resources — **check the traffic first, don't curl the same URL twice**. traffic_search **requires a host** and by default returns only 3 ultra-light index entries (id/method/url/status/resp_len, no response content) — explicitly raise limit when you need more; body_contains does full-text search in request/response bodies (at least 3 characters; supports substrings and CJK text, e.g. for passwords/keys/errors/internal addresses); to see one entry's raw content use traffic_get(id) — oversized bodies show as @blob sha256:<hash>, fetched in segments with traffic_blob(hash). WebSocket (status 101) and SSE (text/event-stream) records are captured too: traffic_get shows the handshake, and traffic_messages(id) lists their messages in order with direction and type."
+	return "\n\n**Traffic tools**:\n- traffic_search / traffic_get / traffic_blob / traffic_messages: review responses, find already-visited resources — **check the traffic first, don't curl the same URL twice**. traffic_search **requires a host** and by default returns only 3 ultra-light index entries (id/method/url/status/resp_len, no response content) — explicitly raise limit when you need more; body_contains does full-text search in request/response bodies (at least 3 characters; supports substrings and CJK text, e.g. for passwords/keys/errors/internal addresses); to see one entry's raw content use traffic_get(id) — oversized bodies show as @blob sha256:<hash>, fetched in segments with traffic_blob(hash). WebSocket (status 101) and SSE (text/event-stream) records are captured too: traffic_get shows the handshake, and traffic_messages(id) lists their messages in order with direction and type.\n- **Proxy capture & PoC verification**: All Bash commands and WebFetch requests are automatically routed through the local recording proxy with its CA already trusted in your environment — **do NOT pass `--noproxy '*'`, `--noproxy`, `proxies={'http': None, 'https': None}`, or unset `HTTP_PROXY`/`HTTPS_PROXY` on in-scope target requests**. Bypassing the recording proxy prevents traffic capture and causes your findings to fail automatic L3 proof verification."
 }
 
 // artifactSpec is section [C]: the code-owned, non-editable tail appended to every
@@ -535,7 +536,7 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
-	tsx.SetTriageClient(w.triage)
+	tsx.SetTriageClient(w.triageClient())
 	tsx.SetFactTraffic(w.factTraffic)
 	tsx.SetTaskID(taskID)
 	coverageEnabled := coverageOn(as, taskID)

@@ -80,3 +80,27 @@ func TestChatTriageClientEvaluateFPFencedJSON(t *testing.T) {
 		t.Fatalf("unexpected FP result: %+v", res)
 	}
 }
+
+func TestTriageClientResolverDynamic(t *testing.T) {
+	var active TriageClient
+	w := &Worker{}
+	w.SetTriageClientResolver(func() TriageClient { return active })
+	if w.triageClient() != nil {
+		t.Fatal("expected nil before resolver returns a client")
+	}
+	c := &ChatTriageClient{Model: "mistral"}
+	active = c
+	if w.triageClient() != c {
+		t.Fatal("expected dynamic resolver to pick up updated triage client")
+	}
+
+	p := &Planner{}
+	p.SetTriageClientResolver(func() TriageClient { return active })
+	if p.triageClient() != c {
+		t.Fatal("expected planner dynamic resolver to pick up updated triage client")
+	}
+	active = nil
+	if p.triageClient() != nil {
+		t.Fatal("expected planner dynamic resolver to reflect cleared triage client")
+	}
+}

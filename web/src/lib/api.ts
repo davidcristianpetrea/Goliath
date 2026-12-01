@@ -75,8 +75,11 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  ParsedBounty,
   PromptVar,
   PromptVersion,
+  ProxyProfilesResponse,
+  ProxyTestResult,
   SessionTokenUsage,
   Settings,
   Severity,
@@ -313,6 +316,7 @@ export const api = {
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
     coverageEnabled?: boolean;
+    targetGate?: boolean;
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
   }) =>
@@ -329,6 +333,7 @@ export const api = {
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)
       coverage_enabled: input.coverageEnabled ?? true, // on by default; false disables the asset coverage feature
+      ...(input.targetGate !== undefined ? { target_gate: input.targetGate } : {}),
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
     }),
@@ -1017,6 +1022,22 @@ export const api = {
   settings: () => get<Settings>(`/settings`),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () => get<import("@/lib/types").NoiseStatus>(`/settings/noise`),
+  proxyProfiles: () => get<ProxyProfilesResponse>(`/proxy/profiles`),
+  saveProxyProfile: (body: {
+    id?: string;
+    name: string;
+    url?: string;
+    notes?: string;
+    activate?: boolean;
+    sync_web_search?: boolean;
+  }) => post<ProxyProfilesResponse>(`/proxy/profiles`, body),
+  deleteProxyProfile: (id: string) => del<ProxyProfilesResponse>(`/proxy/profiles/${encodeURIComponent(id)}`),
+  activateProxyProfile: (id: string, body?: { sync_web_search?: boolean }) =>
+    post<ProxyProfilesResponse>(`/proxy/profiles/${encodeURIComponent(id)}/activate`, body ?? {}),
+  testProxy: (body: { proxy?: string; profile_id?: string; mode?: "active" | "direct" }) =>
+    post<ProxyTestResult>(`/proxy/test`, body),
+  parseBounty: (body: { raw_text: string; format?: "auto" | "text" | "h1_csv" | "burp_json"; use_ai?: boolean }) =>
+    post<ParsedBounty>(`/bounties/parse`, body),
   // Run a real "test" search with the given (or saved) config to verify it works.
   testWebSearch: (patch: {
     web_search_backend?: string;

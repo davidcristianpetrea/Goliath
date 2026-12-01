@@ -17,6 +17,7 @@ import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSend
 import type { Settings } from "@/lib/types";
 
 import { NoiseProfileCard } from "./noise-profile-card";
+import { notifyProxyUpdated } from "@/app/(main)/_components/proxy-quick-control";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -45,6 +46,10 @@ export default function SystemSettingsPage() {
   const [proxyInput, setProxyInput] = React.useState("");
   const [savingProxy, setSavingProxy] = React.useState(false);
   const [globalProxyInput, setGlobalProxyInput] = React.useState("");
+  const [globalProxySet, setGlobalProxySet] = React.useState(false);
+  const [globalProxyEnabled, setGlobalProxyEnabled] = React.useState(false);
+  const [globalProxyHint, setGlobalProxyHint] = React.useState("");
+  const [testingGlobalProxy, setTestingGlobalProxy] = React.useState(false);
   const [savingGlobalProxy, setSavingGlobalProxy] = React.useState(false);
   const [testing, setTesting] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
@@ -71,6 +76,9 @@ export default function SystemSettingsPage() {
     setKeenableKeySet(!!s.keenable_key_set);
     setProxyInput(s.web_search_proxy ?? "");
     setGlobalProxyInput(s.global_proxy ?? "");
+    setGlobalProxySet(!!s.global_proxy_set);
+    setGlobalProxyEnabled(!!s.global_proxy_enabled);
+    setGlobalProxyHint(s.global_proxy_hint ?? "");
     setPyInterp(s.python_interpreter ?? "");
     setWorkers(String(s.workers ?? 3));
     setInjectPlanner(s.constraints_inject_planner !== false);
@@ -259,10 +267,48 @@ export default function SystemSettingsPage() {
       .setSettings({ global_proxy: globalProxyInput.trim() })
       .then((s) => {
         apply(s);
+        notifyProxyUpdated();
         toast.success(globalProxyInput.trim() ? t("Saved global proxy") : t("Cleared global proxy (direct connection)"));
       })
       .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
       .finally(() => setSavingGlobalProxy(false));
+  };
+
+  const toggleGlobalProxyEnabled = (v: boolean) => {
+    setGlobalProxyEnabled(v);
+    api
+      .setSettings({ global_proxy_enabled: v })
+      .then((s) => {
+        apply(s);
+        notifyProxyUpdated();
+        toast.success(v ? t("Global proxy enabled") : t("Global proxy paused (credentials kept)"));
+      })
+      .catch((e) => {
+        setGlobalProxyEnabled(!v);
+        toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+      });
+  };
+
+  const testGlobalProxy = () => {
+    setTestingGlobalProxy(true);
+    const val = globalProxyInput.trim();
+    api
+      .testProxy(val && val !== "__masked__" ? { proxy: val } : { mode: globalProxyEnabled ? "active" : "direct" })
+      .then((r) => {
+        if (r.ok) {
+          toast.success(
+            t("Exit IP: {ip} ({mode} · {ms}ms)", {
+              ip: r.ip ?? "",
+              mode: r.via_proxy ? t("Via proxy") : t("Direct"),
+              ms: r.latency_ms ?? 0,
+            }),
+          );
+        } else {
+          toast.error(t("Proxy test failed: {error}", { error: r.error || t("unknown error") }));
+        }
+      })
+      .catch((e) => toast.error(t("Proxy test failed: {error}", { error: (e as Error).message })))
+      .finally(() => setTestingGlobalProxy(false));
   };
 
   // Run a real "test" search ("test") against the CURRENT form values (backend +
@@ -400,27 +446,51 @@ export default function SystemSettingsPage() {
               )}
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex flex-col gap-2">
+          <CardContent className="flex flex-col gap-3">
+            {globalProxySet && (
+              <div className="flex items-center justify-between gap-4 rounded-md border bg-muted/30 px-3 py-2">
+                <div className="min-w-0">
+                  <Label htmlFor="global-proxy-enabled" className="text-xs font-medium">
+                    {globalProxyEnabled ? t("Proxy active") : t("Proxy paused")}
+                  </Label>
+                  {globalProxyHint && (
+                    <p className="truncate font-mono text-[11px] text-muted-foreground">{globalProxyHint}</p>
+                  )}
+                </div>
+                <Switch
+                  id="global-proxy-enabled"
+                  checked={globalProxyEnabled}
+                  disabled={!loaded || savingGlobalProxy}
+                  onCheckedChange={toggleGlobalProxyEnabled}
+                />
+              </div>
+            )}
             <Label htmlFor="global-proxy" className="text-sm font-normal text-muted-foreground">
               {t("Proxy address")}
             </Label>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Input
                 id="global-proxy"
                 autoComplete="off"
+                className="min-w-0 flex-1"
                 placeholder={t("socks5://user:pass@host:1080 or http://host:port (empty = direct)")}
                 value={globalProxyInput}
                 disabled={!loaded || savingGlobalProxy}
                 onChange={(e) => setGlobalProxyInput(e.target.value)}
               />
+              <Button type="button" variant="outline" onClick={testGlobalProxy} disabled={!loaded || testingGlobalProxy}>
+                {testingGlobalProxy ? t("Checking IP…") : t("Check Exit IP")}
+              </Button>
               <Button type="button" onClick={saveGlobalProxy} disabled={!loaded || savingGlobalProxy}>
                 {t("Save")}
               </Button>
             </div>
             <p className="text-muted-foreground text-xs">
-              {globalProxyInput.trim()
+              {globalProxyEnabled
                 ? t("Configured · all target traffic egresses through this proxy")
-                : t("Not configured · target traffic egresses directly")}
+                : globalProxySet
+                  ? t("Paused · saved credentials kept, traffic currently egresses directly")
+                  : t("Not configured · target traffic egresses directly")}
             </p>
           </CardContent>
         </Card>

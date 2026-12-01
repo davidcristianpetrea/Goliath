@@ -3378,6 +3378,19 @@ function CreateTaskSheet({
 
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs">
+              <span className="text-muted-foreground">
+                {t("Hunting a Bug Bounty program? Paste the brief to auto-extract scope, exclusions & credentials.")}
+              </span>
+              <Link
+                href="/function/bounties"
+                prefetch={false}
+                onClick={() => setOpen(false)}
+                className="font-medium text-primary hover:underline"
+              >
+                {t("Open Bug Bounty Hub →")}
+              </Link>
+            </div>
             <TaskTemplateControls
               description={description}
               goal={goal}
@@ -3462,21 +3475,6 @@ function CreateTaskSheet({
               />
             </div>
             <Field>
-              <FieldLabel htmlFor="source-tasks">{t("Linked tasks")}</FieldLabel>
-              <SourceTaskPicker
-                tasks={tasks}
-                value={sourceTaskIDs}
-                onValueChange={setSourceTaskIDs}
-                portalContainer={sheetContentRef}
-              />
-              <FieldDescription>
-                {t(
-                  "Link up to {count} tasks. Live, read-only inheritance of the selected tasks' persistent blackboards, asset scope, and related traffic; the new task writes to its own blackboard.",
-                  { count: MAX_SOURCE_TASKS },
-                )}
-              </FieldDescription>
-            </Field>
-            <Field>
               <FieldLabel htmlFor="task-companies">{t("Linked company asset scope")}</FieldLabel>
               <CompanyPicker
                 companies={companies}
@@ -3490,87 +3488,8 @@ function CreateTaskSheet({
                 )}
               </FieldDescription>
             </Field>
-            <Field>
-              <FieldLabel htmlFor="task-intercept-rules">{t("Task-level asset intercept / allow rules (optional)")}</FieldLabel>
-              <AssetInterceptRulesEditor value={interceptRules} onChange={setInterceptRules} />
-              <FieldDescription>
-                {t(
-                  "Applies to this task only and is not written to global rules. Evaluation order: \"Block\" rules (including global ones) match first, and a hit forbids testing; with no hit and \"Allow\" rules configured for this task, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active.",
-                )}
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="llm-profiles">{t("LLM config chain")}</FieldLabel>
-              <TaskLLMProfileChain
-                profiles={profiles}
-                value={llmProfileIDs}
-                rotate={llmRotate}
-                onRotateChange={setLLMRotate}
-                onValueChange={setLLMProfileIDs}
-                inputId="llm-profiles"
-                portalContainer={sheetContentRef}
-              />
-              <FieldDescription>
-                {t("Reorder profiles to choose worker rotation order or failover priority. Saving the chain resets exhausted profiles.")}
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="task-credentials">{t("Test accounts (optional)")}</FieldLabel>
-              <div className="grid gap-2">
-                {credentials.map((c, i) => (
-                  <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
-                    <Input
-                      placeholder={t("domain (e.g. target.example.com)")}
-                      value={c.domain}
-                      onChange={(e) => setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, domain: e.target.value } : x)))}
-                    />
-                    <Input
-                      placeholder={t("email or username")}
-                      value={c.username}
-                      onChange={(e) => setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, username: e.target.value } : x)))}
-                    />
-                    <Input
-                      type="password"
-                      autoComplete="new-password"
-                      placeholder={t("password (empty = agent generates)")}
-                      value={c.password}
-                      onChange={(e) => setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, password: e.target.value } : x)))}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label={t("Remove account")}
-                      onClick={() => setCredentials((prev) => prev.filter((_, j) => j !== i))}
-                    >
-                      <TrashIcon />
-                    </Button>
-                    <Input
-                      className="sm:col-span-4"
-                      placeholder={t("note (optional, e.g. program alias account)")}
-                      value={c.note ?? ""}
-                      onChange={(e) => setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))}
-                    />
-                  </div>
-                ))}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() => setCredentials((prev) => [...prev, { domain: "", username: "", password: "", note: "" }])}
-                >
-                  <PlusIcon className="size-4" /> {t("Add account")}
-                </Button>
-              </div>
-              <FieldDescription>
-                {t(
-                  "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the task.",
-                )}
-              </FieldDescription>
-            </Field>
 
-            {/* Advanced parameters are collapsed by default: timeout/heartbeat/first intent; they take space only when expanded, keeping the common path clean. */}
+            {/* Advanced parameters are collapsed by default: linked tasks, intercept rules, LLM chain, test accounts, timeout/heartbeat/first intent. */}
             <Collapsible>
               <CollapsibleTrigger className="group flex w-full items-center gap-2 border-t pt-4 text-sm font-medium">
                 <ChevronRightIcon className="text-muted-foreground size-4 transition-transform group-data-[state=open]:rotate-90" />
@@ -3578,6 +3497,100 @@ function CreateTaskSheet({
                 <span className="text-muted-foreground ml-auto text-xs font-normal">{t("Timeout · Heartbeat · First intent")}</span>
               </CollapsibleTrigger>
               <CollapsibleContent className="grid gap-5 pt-5">
+                <Field>
+                  <FieldLabel htmlFor="source-tasks">{t("Linked tasks")}</FieldLabel>
+                  <SourceTaskPicker
+                    tasks={tasks}
+                    value={sourceTaskIDs}
+                    onValueChange={setSourceTaskIDs}
+                    portalContainer={sheetContentRef}
+                  />
+                  <FieldDescription>
+                    {t(
+                      "Link up to {count} tasks. Live, read-only inheritance of the selected tasks' persistent blackboards, asset scope, and related traffic; the new task writes to its own blackboard.",
+                      { count: MAX_SOURCE_TASKS },
+                    )}
+                  </FieldDescription>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="task-intercept-rules">{t("Task-level asset intercept / allow rules (optional)")}</FieldLabel>
+                  <AssetInterceptRulesEditor value={interceptRules} onChange={setInterceptRules} />
+                  <FieldDescription>
+                    {t(
+                      "Applies to this task only and is not written to global rules. Evaluation order: \"Block\" rules (including global ones) match first, and a hit forbids testing; with no hit and \"Allow\" rules configured for this task, an asset must match an allow rule to be permitted, otherwise testing is likewise forbidden; with no allow rules configured, no whitelist is active.",
+                    )}
+                  </FieldDescription>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="llm-profiles">{t("LLM config chain")}</FieldLabel>
+                  <TaskLLMProfileChain
+                    profiles={profiles}
+                    value={llmProfileIDs}
+                    rotate={llmRotate}
+                    onRotateChange={setLLMRotate}
+                    onValueChange={setLLMProfileIDs}
+                    inputId="llm-profiles"
+                    portalContainer={sheetContentRef}
+                  />
+                  <FieldDescription>
+                    {t("Reorder profiles to choose worker rotation order or failover priority. Saving the chain resets exhausted profiles.")}
+                  </FieldDescription>
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="task-credentials">{t("Test accounts (optional)")}</FieldLabel>
+                  <div className="grid gap-2">
+                    {credentials.map((c, i) => (
+                      <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                        <Input
+                          placeholder={t("domain (e.g. target.example.com)")}
+                          value={c.domain}
+                          onChange={(e) => setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, domain: e.target.value } : x)))}
+                        />
+                        <Input
+                          placeholder={t("email or username")}
+                          value={c.username}
+                          onChange={(e) => setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, username: e.target.value } : x)))}
+                        />
+                        <Input
+                          type="password"
+                          autoComplete="new-password"
+                          placeholder={t("password (empty = agent generates)")}
+                          value={c.password}
+                          onChange={(e) => setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, password: e.target.value } : x)))}
+                        />
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={t("Remove account")}
+                          onClick={() => setCredentials((prev) => prev.filter((_, j) => j !== i))}
+                        >
+                          <TrashIcon />
+                        </Button>
+                        <Input
+                          className="sm:col-span-4"
+                          placeholder={t("note (optional, e.g. program alias account)")}
+                          value={c.note ?? ""}
+                          onChange={(e) => setCredentials((prev) => prev.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))}
+                        />
+                      </div>
+                    ))}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="w-fit"
+                      onClick={() => setCredentials((prev) => [...prev, { domain: "", username: "", password: "", note: "" }])}
+                    >
+                      <PlusIcon className="size-4" /> {t("Add account")}
+                    </Button>
+                  </div>
+                  <FieldDescription>
+                    {t(
+                      "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the task.",
+                    )}
+                  </FieldDescription>
+                </Field>
                 <div className="grid gap-2">
                   <Label htmlFor="timeout-min">{t("Task timeout (minutes, optional)")}</Label>
                   <Input

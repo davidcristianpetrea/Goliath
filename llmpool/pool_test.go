@@ -172,9 +172,16 @@ func TestBackoffLadderGrows(t *testing.T) {
 		reg.Restore(1, st)
 		reg.Trip(1, "402", true)
 		d := time.Until(reg.Get(1).OpenUntil)
-		// Non-decreasing, with a second of slack: the ladder plateaus at its last
-		// rung, and each Trip stamps its own time.Now().
-		if i > 0 && d < prev-time.Second {
+		wantBase := backoff[min(i, len(backoff)-1)]
+		minWant := time.Duration(float64(wantBase)*0.85) - time.Second
+		maxWant := wantBase + time.Second
+		if d < minWant || d > maxWant {
+			t.Fatalf("trip #%d cools for %v, outside jittered range [%v, %v]", i+1, d, minWant, maxWant)
+		}
+		// Ascending rungs (1m -> 5m -> 30m) must stay strictly non-decreasing even
+		// under 0-15% downward jitter; plateau rungs (trip #3 and #4 at 30m) share
+		// the same rung and vary independently within [0.85, 1.00] * 30m.
+		if i > 0 && i < len(backoff) && d < prev-time.Second {
 			t.Fatalf("trip #%d cools for %v, shorter than the previous %v", i+1, d, prev)
 		}
 		prev = d

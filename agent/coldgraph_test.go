@@ -174,3 +174,41 @@ func TestStampOps(t *testing.T) {
 		t.Fatalf("node 3 revived (not cold) → stamp must be cleared, got %+v", got[3])
 	}
 }
+
+func TestGrouping_SplitsOversizedComponent(t *testing.T) {
+	// 45-node cold chain should split into chunks [20, 20, 5] under MaxBlockSize=20.
+	var nodes []cgNode
+	var edges []cgEdge
+	stamps := map[int64]*int64{}
+	for id := int64(1); id <= 45; id++ {
+		nodes = append(nodes, intent(id, "done"))
+		stamps[id] = ptr(1)
+		if id > 1 {
+			edges = append(edges, derived(id-1, id))
+		}
+	}
+	g := newColdGraph(nodes, edges)
+	elig := g.eligibleCold(g.structuralCold(g.hotSet()), stamps, 100, defaultColdParams())
+	blocks := g.group(elig, defaultColdParams())
+	if len(blocks) != 3 {
+		t.Fatalf("expected 3 chunks for 45 nodes, got %d: %+v", len(blocks), blocks)
+	}
+	if len(blocks[0].Members) != 20 || len(blocks[1].Members) != 20 || len(blocks[2].Members) != 5 {
+		t.Fatalf("unexpected chunk sizes: %d, %d, %d", len(blocks[0].Members), len(blocks[1].Members), len(blocks[2].Members))
+	}
+
+	// 21-node chain with K=2, MaxBlockSize=20 should merge the 1-node tail into the first chunk (21)
+	// rather than dropping a degenerate singleton.
+	nodes21 := nodes[:21]
+	edges21 := edges[:20]
+	stamps21 := map[int64]*int64{}
+	for id := int64(1); id <= 21; id++ {
+		stamps21[id] = ptr(1)
+	}
+	g21 := newColdGraph(nodes21, edges21)
+	elig21 := g21.eligibleCold(g21.structuralCold(g21.hotSet()), stamps21, 100, defaultColdParams())
+	blocks21 := g21.group(elig21, defaultColdParams())
+	if len(blocks21) != 1 || len(blocks21[0].Members) != 21 {
+		t.Fatalf("expected 1 merged 21-node block, got %+v", blocks21)
+	}
+}

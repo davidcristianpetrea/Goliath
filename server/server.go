@@ -788,6 +788,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
 	mux.HandleFunc("POST /api/tasks", s.createTask)
+	mux.HandleFunc("POST /api/bounties/parse", s.parseBountyBrief)
 	mux.HandleFunc("GET /api/skill-gaps", s.skillGaps)
 	mux.HandleFunc("GET /api/task-categories", s.pgListTaskCategories)
 	mux.HandleFunc("POST /api/task-categories", s.pgCreateTaskCategory)
@@ -935,6 +936,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("GET /api/settings/noise", s.noiseStatus) // current noise profile + per-host counters (no reset)
+	mux.HandleFunc("GET /api/proxy/profiles", s.listProxyProfiles)
+	mux.HandleFunc("POST /api/proxy/profiles", s.saveProxyProfile)
+	mux.HandleFunc("DELETE /api/proxy/profiles/{id}", s.deleteProxyProfile)
+	mux.HandleFunc("POST /api/proxy/profiles/{id}/activate", s.activateProxyProfile)
+	mux.HandleFunc("POST /api/proxy/test", s.testProxyConnection)
 	// Vulnerability IM push. Channels are "multi-instance + per-instance filter rules" resources, so they get their own group of
 	// REST endpoints instead of being stuffed into the flat /api/settings key-value store.
 	mux.HandleFunc("GET /api/notify/meta", s.notifyMeta)
@@ -3958,8 +3964,10 @@ func (s *Server) settingsPayload() map[string]any {
 		"keenable_key_set":         strings.TrimSpace(keenableKey) != "",
 		"web_search_proxy":         maskedSecret(proxy), // proxies may carry user:pass: masked when set, "" = direct
 		"web_search_proxy_set":     proxy != "",
-		"global_proxy":             maskedSecret(s.m.GlobalProxy()), // global egress proxy, masked when set, "" = direct
-		"global_proxy_set":         s.m.GlobalProxy() != "",
+		"global_proxy":             maskedSecret(s.m.GlobalProxySaved()), // global egress proxy, masked when set, "" = direct
+		"global_proxy_set":         s.m.GlobalProxySaved() != "",
+		"global_proxy_enabled":     s.m.GlobalProxyEnabled(),
+		"global_proxy_hint":        s.m.GlobalProxyHint(),
 		"python_interpreter":       strings.TrimSpace(pyStored), // user/auto-set value (empty = use runtime detection)
 		"workers":                  s.m.Workers(),               // number of concurrent worker agents (default 3); applies to tasks started afterwards
 		"task_concurrency_enabled": concOn,                      // task concurrency cap switch (default off)
@@ -4033,15 +4041,16 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey/KeenableKey
 		// are optional — omit (null) to leave a stored key untouched, send "" to clear. The Keenable
 		// key is optional even when its backend is selected: empty uses the keyless public endpoint.
-		WebSearchEnabled *bool   `json:"web_search_enabled"`
-		WebSearchBackend *string `json:"web_search_backend"`
-		BraveKey         *string `json:"brave_search_api_key"`
-		TavilyKey        *string `json:"tavily_search_api_key"`
-		KeenableKey      *string `json:"keenable_search_api_key"`
-		WebSearchProxy   *string `json:"web_search_proxy"`   // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
-		GlobalProxy      *string `json:"global_proxy"`       // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
-		PythonInterp     *string `json:"python_interpreter"` // python interpreter path for the custom script tool
-		Workers          *int    `json:"workers"`            // number of concurrent worker agents (>0); applies to tasks started afterwards
+		WebSearchEnabled   *bool   `json:"web_search_enabled"`
+		WebSearchBackend   *string `json:"web_search_backend"`
+		BraveKey           *string `json:"brave_search_api_key"`
+		TavilyKey          *string `json:"tavily_search_api_key"`
+		KeenableKey        *string `json:"keenable_search_api_key"`
+		WebSearchProxy     *string `json:"web_search_proxy"`     // dedicated egress proxy (http/https/socks5); null = keep, "" = clear
+		GlobalProxy        *string `json:"global_proxy"`         // global egress proxy (http/https/socks5); null = keep, "" = clear (direct)
+		GlobalProxyEnabled *bool   `json:"global_proxy_enabled"` // non-destructive pause/resume toggle for global_proxy
+		PythonInterp       *string `json:"python_interpreter"`   // python interpreter path for the custom script tool
+		Workers            *int    `json:"workers"`              // number of concurrent worker agents (>0); applies to tasks started afterwards
 		// task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the cap queue and start automatically as slots free up.
 		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
 		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
@@ -4139,6 +4148,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
+		s.invalidateTaskAgents()
 	}
 	if req.LLMAllowPrivateEndpoints != nil {
 		if err := s.m.pg.SetBool("llm_allow_private_endpoints", *req.LLMAllowPrivateEndpoints); err != nil {
@@ -4283,6 +4293,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		changed = true // capture-off egress is baked into agents at build time → rebuild
+	}
+	if req.GlobalProxyEnabled != nil {
+		if err := s.m.SetGlobalProxyEnabled(*req.GlobalProxyEnabled); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		changed = true
 	}
 	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.KeenableKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.

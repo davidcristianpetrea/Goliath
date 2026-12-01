@@ -240,6 +240,28 @@ func AssessFalsePositiveRisk(in FPGateInput) FPGateResult {
 		reasons = append(reasons, "rate-limiting/brute-force finding at High/Critical severity")
 	}
 
+	// 10. Bearer-Auth CSRF Guard: CSRF on an endpoint authenticated solely via
+	// Authorization: Bearer without any Cookie session header is not exploitable
+	// cross-site because browsers never auto-attach Bearer tokens.
+	isCSRF := strings.Contains(kind, "csrf") || strings.Contains(kind, "cross-site request forgery") || strings.Contains(kind, "cross site request forgery")
+	if isCSRF && len(in.ProofBodies) > 0 {
+		sawBearer := false
+		sawCookie := false
+		for _, raw := range in.ProofBodies {
+			low := strings.ToLower(raw)
+			if strings.Contains(low, "authorization: bearer") {
+				sawBearer = true
+			}
+			if strings.Contains(low, "cookie:") && !strings.Contains(low, "set-cookie:") {
+				sawCookie = true
+			}
+		}
+		if sawBearer && !sawCookie && !strings.Contains(kind, "cookie") {
+			score += 50
+			reasons = append(reasons, "CSRF claim on Bearer-token-only endpoint without cookie session")
+		}
+	}
+
 	downgrade := score >= 45
 	suggested := ""
 	if downgrade {

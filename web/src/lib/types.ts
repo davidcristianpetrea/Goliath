@@ -1040,6 +1040,12 @@ export interface Settings {
   // Global egress proxy (http/https/socks5, may carry user:pass) that all target traffic goes
   // through. Acts as the MITM upstream when traffic capture is on; injected directly into the agent's bash/WebFetch when capture is off. Empty = direct.
   global_proxy?: string;
+  global_proxy_set?: boolean;
+  global_proxy_enabled?: boolean;
+  global_proxy_hint?: string;
+  web_search_proxy_set?: boolean;
+  triage_profile_id?: number;
+  triage_min_confidence?: number;
   python_interpreter?: string; // python interpreter path for custom script tools (empty = detect at runtime)
   workers?: number; // concurrent worker agent count (default 3); applies to tasks started afterwards
   // Task concurrency cap: max simultaneously "running" tasks. Off = unlimited; on, new tasks beyond the limit queue and start automatically when a slot frees up.
@@ -1070,6 +1076,65 @@ export interface Settings {
 }
 
 export type NoiseProfileName = "off" | "quiet" | "balanced" | "aggressive";
+
+export interface ProxyProfile {
+  id: string;
+  name: string;
+  scheme: string;
+  host_hint: string;
+  has_auth: boolean;
+  notes?: string;
+  active: boolean;
+  created_at: number;
+}
+
+export interface ProxyProfilesResponse {
+  profiles: ProxyProfile[];
+  active_hint: string;
+  enabled: boolean;
+  proxy_set: boolean;
+  traffic_capture: boolean;
+  web_search_proxy_set: boolean;
+}
+
+export interface ProxyTestResult {
+  ok: boolean;
+  ip?: string;
+  via_proxy: boolean;
+  host_hint?: string;
+  latency_ms?: number;
+  error?: string;
+}
+
+export interface ParsedBountyAsset {
+  value: string;
+  kind: "domain" | "wildcard" | "url" | "mobile" | "ip" | "cidr" | string;
+  note?: string;
+}
+
+export interface ParsedBountyCredential {
+  domain: string;
+  username: string;
+  password: string;
+  note?: string;
+}
+
+export interface ParsedBounty {
+  program_name: string;
+  platform: string;
+  program_url?: string;
+  bounty_range?: string;
+  description: string;
+  goal: string;
+  in_scope: ParsedBountyAsset[];
+  out_of_scope: ParsedBountyAsset[];
+  deny_constraints: string[];
+  allow_constraints: string[];
+  credentials: ParsedBountyCredential[];
+  ai_used: boolean;
+  ai_warning?: string;
+  detected_format: string;
+}
 
 // GET /api/settings/noise: the current profile and its per-host counters (current minute, no reset).
 export interface NoiseStatus {

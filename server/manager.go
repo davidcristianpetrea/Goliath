@@ -299,7 +299,8 @@ type Manager struct {
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
 	// injected into agent bash env / WebFetch directly. See ProxyAddr.
-	globalProxy string
+	globalProxy       string
+	globalProxyPaused bool
 }
 
 // Settings keys the UI toggles at runtime.
@@ -315,9 +316,11 @@ const (
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
-	settingGlobalProxy = "global_proxy"
-	settingWorkers     = "workers"
-	settingLLMRecord   = "llm_record"
+	settingGlobalProxy        = "global_proxy"
+	settingGlobalProxyEnabled = "global_proxy_enabled"
+	settingProxyProfiles      = "proxy_profiles"
+	settingWorkers            = "workers"
+	settingLLMRecord          = "llm_record"
 	// LLM failover (round-robin). Off by default — when on, an agent on the "globally
 	// active profile" switches to the next profile automatically when the current one is
 	// unavailable (out of credit/dead key/rate limit/service error).
@@ -560,8 +563,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingGlobalProxy); ok {
 		m.globalProxy = strings.TrimSpace(v)
 	}
+	m.globalProxyPaused = !pg.GetBool(settingGlobalProxyEnabled, true)
 	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
+		if err := m.traffic.SetUpstreamProxy(m.GlobalProxy()); err != nil {
 			// Neither the stored value nor err (which quotes it) is logged: both
 			// can carry the proxy credentials.
 			log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
@@ -906,9 +910,7 @@ func (m *Manager) ProxyAddr() string {
 	if m.traffic != nil && m.TrafficEnabled() {
 		return m.traffic.ProxyAddr()
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.globalProxy
+	return m.GlobalProxy()
 }
 
 // toolUsesProxy reports whether a custom tool's own configuration sends its
@@ -953,11 +955,35 @@ func (m *Manager) ProxyCACert() string {
 	return m.traffic.CACertPath()
 }
 
-// GlobalProxy returns the configured global egress proxy URL (empty = direct).
+// GlobalProxy returns the active global egress proxy URL (empty = direct or paused).
 func (m *Manager) GlobalProxy() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if m.globalProxyPaused || m.globalProxy == "" {
+		return ""
+	}
 	return m.globalProxy
+}
+
+// GlobalProxySaved returns the stored global proxy URL even when paused.
+func (m *Manager) GlobalProxySaved() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.globalProxy
+}
+
+// GlobalProxyEnabled reports whether a global proxy is configured AND enabled.
+func (m *Manager) GlobalProxyEnabled() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return !m.globalProxyPaused && m.globalProxy != ""
+}
+
+// GlobalProxyHint returns the credential-free scheme://host:port of the saved global proxy.
+func (m *Manager) GlobalProxyHint() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return proxyWithoutCredentials(m.globalProxy)
 }
 
 // SetGlobalProxy validates, persists and applies the global egress proxy
@@ -974,15 +1000,38 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	if err := m.pg.SetSetting(settingGlobalProxy, raw); err != nil {
 		return err
 	}
+	enabled := raw != ""
+	if err := m.pg.SetBool(settingGlobalProxyEnabled, enabled); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	m.globalProxy = raw
+	m.globalProxyPaused = !enabled
 	m.mu.Unlock()
 	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(raw); err != nil {
+		if err := m.traffic.SetUpstreamProxy(m.GlobalProxy()); err != nil {
 			return err
 		}
 	}
 	// Keep the browser MCP's egress in sync with the new global proxy too.
+	m.syncBrowserMCPProxy()
+	return nil
+}
+
+// SetGlobalProxyEnabled toggles whether the saved global proxy is active without
+// wiping its stored credentials.
+func (m *Manager) SetGlobalProxyEnabled(on bool) error {
+	if err := m.pg.SetBool(settingGlobalProxyEnabled, on); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.globalProxyPaused = !on
+	m.mu.Unlock()
+	if m.traffic != nil {
+		if err := m.traffic.SetUpstreamProxy(m.GlobalProxy()); err != nil {
+			return err
+		}
+	}
 	m.syncBrowserMCPProxy()
 	return nil
 }

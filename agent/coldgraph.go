@@ -38,11 +38,12 @@ type cgEdge struct {
 
 // coldParams are the tunable thresholds (cold-digest §7).
 type coldParams struct {
-	R int // debounce: a node must be continuously inactive ≥R planner rounds (§7 R=6)
-	K int // min block size to fold; K=2 skips only degenerate singletons (§7 K=2)
+	R            int // debounce: a node must be continuously inactive ≥R planner rounds (§7 R=6)
+	K            int // min block size to fold; K=2 skips only degenerate singletons (§7 K=2)
+	MaxBlockSize int // max nodes per digest block so oversized components don't time out LLM compaction
 }
 
-func defaultColdParams() coldParams { return coldParams{R: 6, K: 2} }
+func defaultColdParams() coldParams { return coldParams{R: 6, K: 2, MaxBlockSize: 20} }
 
 // coldGraph is an in-memory adjacency view over real exploration edges. The
 // derived view layer (kind=digest nodes, rel=covers edges) is filtered out at
@@ -240,7 +241,8 @@ func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
 			uf.union(sibs[0], sibs[i])
 		}
 	}
-	// Emit surviving components as blocks, each with its external-parent anchors.
+	// Emit surviving components as blocks, chunking oversized components so
+	// single compaction calls stay bounded, each with its external-parent anchors.
 	comps = uf.components()
 	var blocks []block
 	for _, ids := range comps {
@@ -248,33 +250,56 @@ func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
 			continue
 		}
 		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		memberSet := make(map[int64]bool, len(ids))
-		for _, m := range ids {
-			memberSet[m] = true
-		}
-		anchorSet := map[int64]bool{}
-		for _, m := range ids {
-			for _, par := range g.parents[m] {
-				if memberSet[par] {
-					continue
-				}
-				pn, ok := g.nodes[par]
-				if !ok || pn.Kind == db.KindDigest {
-					continue
-				}
-				anchorSet[par] = true
+		chunks := splitColdComponent(ids, p.MaxBlockSize, p.K)
+		for _, chunkIDs := range chunks {
+			memberSet := make(map[int64]bool, len(chunkIDs))
+			for _, m := range chunkIDs {
+				memberSet[m] = true
 			}
+			anchorSet := map[int64]bool{}
+			for _, m := range chunkIDs {
+				for _, par := range g.parents[m] {
+					if memberSet[par] {
+						continue
+					}
+					pn, ok := g.nodes[par]
+					if !ok || pn.Kind == db.KindDigest {
+						continue
+					}
+					anchorSet[par] = true
+				}
+			}
+			anchors := make([]int64, 0, len(anchorSet))
+			for a := range anchorSet {
+				anchors = append(anchors, a)
+			}
+			sort.Slice(anchors, func(i, j int) bool { return anchors[i] < anchors[j] })
+			blocks = append(blocks, block{Members: chunkIDs, Anchors: anchors})
 		}
-		anchors := make([]int64, 0, len(anchorSet))
-		for a := range anchorSet {
-			anchors = append(anchors, a)
-		}
-		sort.Slice(anchors, func(i, j int) bool { return anchors[i] < anchors[j] })
-		blocks = append(blocks, block{Members: ids, Anchors: anchors})
 	}
 	// Deterministic order: by smallest member id.
 	sort.Slice(blocks, func(i, j int) bool { return blocks[i].Members[0] < blocks[j].Members[0] })
 	return blocks
+}
+
+// splitColdComponent splits a sorted component into chunks of at most maxSize
+// nodes. If the trailing chunk would be smaller than minSize, it is merged into
+// the previous chunk so no nodes are dropped as degenerate singletons.
+func splitColdComponent(ids []int64, maxSize, minSize int) [][]int64 {
+	if maxSize <= 0 || len(ids) <= maxSize {
+		return [][]int64{ids}
+	}
+	var chunks [][]int64
+	for i := 0; i < len(ids); i += maxSize {
+		end := min(i+maxSize, len(ids))
+		chunks = append(chunks, ids[i:end])
+	}
+	if len(chunks) >= 2 && len(chunks[len(chunks)-1]) < minSize {
+		last := chunks[len(chunks)-1]
+		chunks[len(chunks)-2] = append(chunks[len(chunks)-2], last...)
+		chunks = chunks[:len(chunks)-1]
+	}
+	return chunks
 }
 
 // blockSignature is the change-detection key (§5.3): a hash over the sorted

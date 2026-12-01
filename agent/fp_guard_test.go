@@ -116,3 +116,31 @@ func TestAssessFalsePositiveRisk_BaselineIdenticalAndSoft404AndCORS(t *testing.T
 		t.Fatalf("expected wildcard CORS without credentials at high severity to trigger downgrade, got %+v", resCORS)
 	}
 }
+
+func TestAssessFalsePositiveRisk_BearerCSRFFalsePositive(t *testing.T) {
+	resBearer := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "Missing CSRF validation on GraphQL POST",
+		VulnClass: "CSRF",
+		Severity:  "medium",
+		POELevel:  3,
+		ProofBodies: []string{
+			"POST /graphql HTTP/1.1\r\nAuthorization: Bearer eyJ...\r\n\r\nHTTP/1.1 200 OK\r\n{}",
+		},
+	})
+	if !resBearer.Downgrade {
+		t.Fatalf("expected Bearer-only CSRF to trigger downgrade, got %+v", resBearer)
+	}
+
+	resCookie := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "CSRF on /account/email",
+		VulnClass: "CSRF",
+		Severity:  "medium",
+		POELevel:  3,
+		ProofBodies: []string{
+			"POST /account/email HTTP/1.1\r\nCookie: session=abc\r\n\r\nHTTP/1.1 200 OK\r\n{}",
+		},
+	})
+	if resCookie.Downgrade {
+		t.Fatalf("expected Cookie-based CSRF NOT to trigger Bearer guard, got %+v", resCookie)
+	}
+}
