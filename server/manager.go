@@ -563,9 +563,15 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingGlobalProxy); ok {
 		m.globalProxy = strings.TrimSpace(v)
 	}
-	m.globalProxyPaused = !pg.GetBool(settingGlobalProxyEnabled, true)
+	m.globalProxyPaused = m.globalProxy != "" && !pg.GetBool(settingGlobalProxyEnabled, true)
 	if m.traffic != nil {
-		if err := m.traffic.SetUpstreamProxy(m.GlobalProxy()); err != nil {
+		if m.globalProxyPaused {
+			if m.globalProxy != "" {
+				if _, err := traffic.ValidateProxyURL(m.globalProxy); err != nil {
+					log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
+				}
+			}
+		} else if err := m.traffic.SetUpstreamProxy(m.globalProxy); err != nil {
 			// Neither the stored value nor err (which quotes it) is logged: both
 			// can carry the proxy credentials.
 			log.Printf("[proxy] global proxy %q invalid, ignored; set it again in Settings (shown without credentials, empty when it cannot be parsed)", proxyWithoutCredentials(m.globalProxy))
@@ -1000,13 +1006,12 @@ func (m *Manager) SetGlobalProxy(raw string) error {
 	if err := m.pg.SetSetting(settingGlobalProxy, raw); err != nil {
 		return err
 	}
-	enabled := raw != ""
-	if err := m.pg.SetBool(settingGlobalProxyEnabled, enabled); err != nil {
+	if err := m.pg.SetBool(settingGlobalProxyEnabled, true); err != nil {
 		return err
 	}
 	m.mu.Lock()
 	m.globalProxy = raw
-	m.globalProxyPaused = !enabled
+	m.globalProxyPaused = false
 	m.mu.Unlock()
 	if m.traffic != nil {
 		if err := m.traffic.SetUpstreamProxy(m.GlobalProxy()); err != nil {
