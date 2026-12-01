@@ -14,7 +14,7 @@ import { Switch } from "@/components/ui/switch";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
-import type { Settings } from "@/lib/types";
+import type { LLMProfile, Settings } from "@/lib/types";
 
 import { NoiseProfileCard } from "./noise-profile-card";
 import { notifyProxyUpdated } from "@/app/(main)/_components/proxy-quick-control";
@@ -63,6 +63,11 @@ export default function SystemSettingsPage() {
   const [injectWorker, setInjectWorker] = React.useState(true);
   // Experimental: noa context compaction (off by default).
   const [noaCompaction, setNoaCompaction] = React.useState(false);
+  // Finding deduplication & triage LLM settings.
+  const [llmProfiles, setLlmProfiles] = React.useState<LLMProfile[]>([]);
+  const [triageProfileId, setTriageProfileId] = React.useState<string>("0");
+  const [triageMinConfidence, setTriageMinConfidence] = React.useState<string>("0.5");
+  const [savingTriage, setSavingTriage] = React.useState(false);
   // Pure frontend preference: bypasses /api/settings, reads and writes localStorage directly.
   const sendMode = useChatSendMode();
 
@@ -84,6 +89,8 @@ export default function SystemSettingsPage() {
     setInjectPlanner(s.constraints_inject_planner !== false);
     setInjectWorker(s.constraints_inject_worker !== false);
     setNoaCompaction(!!s.noa_compaction);
+    setTriageProfileId(String(s.triage_profile_id ?? 0));
+    setTriageMinConfidence(s.triage_min_confidence && s.triage_min_confidence > 0 ? String(s.triage_min_confidence) : "0.5");
   }, []);
 
   const saveWorkers = () => {
@@ -129,7 +136,29 @@ export default function SystemSettingsPage() {
       .then(apply)
       .catch(() => undefined)
       .finally(() => setLoaded(true));
+    api
+      .llmProfiles()
+      .then(setLlmProfiles)
+      .catch(() => setLlmProfiles([]));
   }, [apply]);
+
+  const saveTriageConfig = (profileIdStr: string, confStr: string) => {
+    const pid = Number(profileIdStr) || 0;
+    const conf = Number(confStr);
+    if (Number.isNaN(conf) || conf < 0 || conf > 1) {
+      toast.error(t("Triage confidence threshold must be between 0 and 1"));
+      return;
+    }
+    setSavingTriage(true);
+    api
+      .setSettings({ triage_profile_id: pid, triage_min_confidence: conf })
+      .then((s) => {
+        apply(s);
+        toast.success(t("Saved triage & deduplication config"));
+      })
+      .catch((e) => toast.error(t("Save failed: {error}", { error: (e as Error).message })))
+      .finally(() => setSavingTriage(false));
+  };
 
   const toggleTraffic = (v: boolean) => {
     setTrafficCapture(v); // optimistic
@@ -569,6 +598,71 @@ export default function SystemSettingsPage() {
               disabled={!loaded}
               onCheckedChange={toggleNoaCompaction}
             />
+          </CardContent>
+        </Card>
+
+        <Card className="mb-4 break-inside-avoid md:mb-6">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShieldAlertIcon className="size-4" />
+              {t("Finding deduplication & triage LLM")}
+            </CardTitle>
+            <CardDescription>
+              {t(
+                "Select an LLM profile to automatically deduplicate findings (including same-backend vhost aliases) and screen false positives before verification. Applies dynamically to running and future tasks.",
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            <div className="flex flex-col gap-1.5">
+              <Label className="text-xs font-normal text-muted-foreground">{t("Triage LLM profile")}</Label>
+              <Select
+                value={triageProfileId}
+                disabled={!loaded || savingTriage}
+                onValueChange={(v) => {
+                  setTriageProfileId(v);
+                  saveTriageConfig(v, triageMinConfidence);
+                }}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">{t("Off (disabled)")}</SelectItem>
+                  {llmProfiles.map((p) => (
+                    <SelectItem key={p.id} value={String(p.id)}>
+                      {p.name} ({p.model})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-end gap-2">
+              <div className="flex flex-1 flex-col gap-1.5">
+                <Label htmlFor="triage-min-conf" className="text-xs font-normal text-muted-foreground">
+                  {t("Duplicate suppression confidence (0.0 – 1.0)")}
+                </Label>
+                <Input
+                  id="triage-min-conf"
+                  type="number"
+                  step="0.05"
+                  min={0}
+                  max={1}
+                  className="font-mono text-sm"
+                  value={triageMinConfidence}
+                  disabled={!loaded || savingTriage}
+                  onChange={(e) => setTriageMinConfidence(e.target.value)}
+                />
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!loaded || savingTriage}
+                onClick={() => saveTriageConfig(triageProfileId, triageMinConfidence)}
+              >
+                {t("Save")}
+              </Button>
+            </div>
           </CardContent>
         </Card>
 

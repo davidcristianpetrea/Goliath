@@ -165,6 +165,20 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 	}
 	if len(proofs) == 0 {
+		if s.m != nil && s.m.pg != nil {
+			if f, err := s.m.pg.GetFinding(findingID); err == nil && f != nil {
+				if fp := agent.AssessFalsePositiveRisk(agent.FPGateInput{
+					Name:      f.Name,
+					VulnClass: f.VulnClass,
+					Severity:  f.Severity,
+					Summary:   f.Summary,
+					Evidence:  f.Evidence,
+					POELevel:  poe,
+				}); fp.Downgrade {
+					return db.VerificationUnverified, "no proof traffic bound; FP guard: " + strings.Join(fp.Reasons, "; ")
+				}
+			}
+		}
 		return db.VerificationUnverified, "no proof traffic bound"
 	}
 	if poe < verificationMinPOE {

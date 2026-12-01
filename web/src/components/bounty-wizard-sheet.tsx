@@ -67,6 +67,28 @@ function toInterceptBlockRule(asset: ParsedBountyAsset): AssetInterceptRuleInput
   return { enabled: true, action: "block", kind: "exact_domain", pattern: val.toLowerCase(), note: asset.note || "Out of scope" };
 }
 
+function toInterceptAllowRules(asset: ParsedBountyAsset): AssetInterceptRuleInput[] {
+  const val = asset.value.trim();
+  if (!val || asset.kind === "mobile") return [];
+  if (asset.kind === "wildcard" || val.startsWith("*.")) {
+    const apex = val.replace(/^\*\./, "").toLowerCase();
+    return [
+      { enabled: true, action: "allow", kind: "fuzzy_domain", pattern: "." + apex, note: asset.note || "In-scope wildcard" },
+      { enabled: true, action: "allow", kind: "exact_domain", pattern: apex, note: asset.note || "In-scope apex" },
+    ];
+  }
+  if (asset.kind === "cidr") {
+    return [{ enabled: true, action: "allow", kind: "cidr", pattern: val, note: asset.note || "In-scope CIDR" }];
+  }
+  if (asset.kind === "ip") {
+    return [{ enabled: true, action: "allow", kind: "exact_ip", pattern: val, note: asset.note || "In-scope IP" }];
+  }
+  if (asset.kind === "url" || val.startsWith("http://") || val.startsWith("https://")) {
+    return [{ enabled: true, action: "allow", kind: "fuzzy_url", pattern: val, note: asset.note || "In-scope URL" }];
+  }
+  return [{ enabled: true, action: "allow", kind: "exact_domain", pattern: val.toLowerCase(), note: asset.note || "In-scope domain" }];
+}
+
 function toTaskScopePair(asset: ParsedBountyAsset): { kind: string; value: string; reason: string } | null {
   const val = asset.value.trim();
   if (!val) return null;
@@ -132,6 +154,7 @@ export function BountyWizardSheet({
 
   // Execution options
   const [timeoutSeconds, setTimeoutSeconds] = React.useState<number>(24 * 3600);
+  const [enforceAllowlist, setEnforceAllowlist] = React.useState(true);
   const [targetGate, setTargetGate] = React.useState(false);
   const [startPaused, setStartPaused] = React.useState(false);
   const [companies, setCompanies] = React.useState<Company[]>([]);
@@ -165,6 +188,7 @@ export function BountyWizardSheet({
     setAiUsed(false);
     setAiWarning("");
     setTimeoutSeconds(24 * 3600);
+    setEnforceAllowlist(true);
     setTargetGate(false);
     setStartPaused(false);
     setLinkedCompanyIds([]);
@@ -236,9 +260,11 @@ export function BountyWizardSheet({
         ? description.trim()
         : `${descPrefix} ${description.trim() || programName.trim()}${bountyRange ? ` · Rewards: ${bountyRange}` : ""}${programURL ? ` (${programURL})` : ""}`;
 
-      const interceptRules = outOfScope
+      const blockRules = outOfScope
         .map(toInterceptBlockRule)
         .filter((r): r is AssetInterceptRuleInput => r !== null);
+      const allowRules = enforceAllowlist ? inScope.flatMap(toInterceptAllowRules) : [];
+      const interceptRules = [...blockRules, ...allowRules];
 
       const created = await api.createTask({
         name: programName.trim(),
@@ -693,6 +719,10 @@ export function BountyWizardSheet({
                     </Button>
                   ))}
                 </div>
+                <label className="flex items-center gap-2 text-xs">
+                  <Checkbox checked={enforceAllowlist} onCheckedChange={(v) => setEnforceAllowlist(!!v)} />
+                  <span>{t("Enforce strict in-scope allowlist (block all unlisted domains)")}</span>
+                </label>
                 <label className="flex items-center gap-2 text-xs">
                   <Checkbox checked={targetGate} onCheckedChange={(v) => setTargetGate(!!v)} />
                   <span>{t("Strict target approval gate (require approval for unpinned hosts)")}</span>

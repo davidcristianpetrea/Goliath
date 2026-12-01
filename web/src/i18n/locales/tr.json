@@ -2873,5 +2873,16 @@
   "Start paused (queue this bounty without starting immediately)": "Duraklatılmış başlat (hemen başlatmadan kuyruğa al)",
   "Optional: link to a Company (keep empty for standalone bounties)": "İsteğe bağlı: bir Şirkete bağla (bağımsız ödül avları için boş bırakın)",
   "Queue Bounty": "Ödül Avını Kuyruğa Al",
-  "Launch Bounty": "Ödül Avını Başlat"
+  "Launch Bounty": "Ödül Avını Başlat",
+  "Enforce strict in-scope allowlist (block all unlisted domains)": "Sıkı kapsam içi izin listesi uygula (listelenmeyen tüm alan adlarını engelle)",
+  "Triage confidence threshold must be between 0 and 1": "Triyaj güven eşiği 0 ile 1 arasında olmalıdır",
+  "Saved triage & deduplication config": "Triyaj ve tekilleştirme yapılandırması kaydedildi",
+  "Finding deduplication & triage LLM": "Bulgu tekilleştirme ve triyaj LLM",
+  "Select an LLM profile to automatically deduplicate findings (including same-backend vhost aliases) and screen false positives before verification. Applies dynamically to running and future tasks.": "Doğrulama öncesinde bulguları (aynı arka uçlu vhost takma adları dâhil) otomatik tekilleştirmek ve yanlış pozitifleri elemek için bir LLM profili seçin. Çalışan ve gelecekteki görevlere dinamik olarak uygulanır.",
+  "Triage LLM profile": "Triyaj LLM profili",
+  "Off (disabled)": "Kapalı (devre dışı)",
+  "Duplicate suppression confidence (0.0 – 1.0)": "Yinelenen bastırma güven eşiği (0.0 – 1.0)",
+  "Disclosure report copied to clipboard": "Bildirim raporu panoya kopyalandı",
+  "Failed to copy to clipboard": "Panoya kopyalanamadı",
+  "Copy Report": "Raporu Kopyala"
 }

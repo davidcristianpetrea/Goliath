@@ -143,4 +143,36 @@ func TestAssessFalsePositiveRisk_BearerCSRFFalsePositive(t *testing.T) {
 	if resCookie.Downgrade {
 		t.Fatalf("expected Cookie-based CSRF NOT to trigger Bearer guard, got %+v", resCookie)
 	}
+
+	resEvidenceOnly := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "CSRF on GraphQL POST",
+		VulnClass: "CSRF",
+		Severity:  "medium",
+		Evidence:  "curl -X POST https://api.example.com/graphql -H 'Authorization: Bearer eyJ...' -> 200 OK",
+	})
+	if !resEvidenceOnly.Downgrade {
+		t.Fatalf("expected Bearer-only CSRF in Evidence text to trigger downgrade, got %+v", resEvidenceOnly)
+	}
+}
+
+func TestAssessFalsePositiveRisk_ThirdPartyEmbedSSRF(t *testing.T) {
+	res := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "Authenticated SSRF in getLinkPreview",
+		VulnClass: "SSRF",
+		Severity:  "high",
+		Evidence:  `iframely.net embed returned; internal URL http://169.254.169.254/latest/meta-data/ returned {"errors":[{"message":"error fetching link preview","extensions":{"error":"InternalServerError"}}]}`,
+	})
+	if !res.Downgrade {
+		t.Fatalf("expected Iframely error-only SSRF to trigger downgrade, got %+v", res)
+	}
+
+	resReal := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "Authenticated SSRF in getLinkPreview",
+		VulnClass: "SSRF",
+		Severity:  "high",
+		Evidence:  `iframely.net absent; http://169.254.169.254/latest/meta-data/ returned ami-id: ami-0123456789abcdef0 and instance-id: i-0abc`,
+	})
+	if resReal.Downgrade {
+		t.Fatalf("expected SSRF with real metadata body NOT to trigger downgrade, got %+v", resReal)
+	}
 }

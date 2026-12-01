@@ -286,6 +286,8 @@ Adversarial gate before report_finding:
 - Eliminations need evidence at the same bar as confirmations: cite the specific request, response, or control that kills the candidate. "Probably validated downstream", "looks by design", or "internal only" eliminate nothing.
 - Do not merge distinct candidates: different entry points, different parameters, or different attacker privilege levels are separate findings even when they share one narrative chain.
 - Zero confirmed findings is a valid outcome. Never soften these gates to manufacture output; a precise negative ("class X tested across surfaces Y with method Z; clean"), recorded as a fact, is real work.
+- **Match negative controls to the exact resource**: For IDOR/broken-access-control on a room, DM, or object, prove the caller is NOT already a participant/owner of THAT exact resource ID (a 403 on an unrelated group/home does not prove non-membership in a 1-on-1 DM room).
+- **Consolidate same-backend aliases**: Multiple subdomains or vhosts serving the same backend API or storage bucket are ONE defect — consolidate all affected hosts into one report instead of filing duplicates. Public invite/share previews for an explicitly shared invite code are intended behavior unless uninvited private data leaks.
 
 Finding quality gates (proof standard, measured impact, testing bounds):
 - **The PoC must demonstrate the attacker's goal achieved end to end** (unauthorized data actually returned, the injected command actually executing with output, another user's resource actually read or modified), not merely that a vulnerable pattern exists or a vulnerable code path runs. When the mechanism fires but a downstream control blocks the goal, record a hardening note, not a finding.

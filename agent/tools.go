@@ -1640,6 +1640,32 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 		}
 		input := db.RecordFindingInput{TaskID: t.taskID, ExplorationID: t.ts.ID(), IntentID: pid(a.IntentID), VulnClass: a.VulnClass, Name: a.Name, Severity: a.Severity, Summary: a.Summary, Evidence: a.Evidence, Worker: t.worker, AssetIDs: pidList(a.AssetIDs), Counterevidence: a.Counterevidence, ConfidenceRationale: a.ConfidenceRationale}
+		// Task Scope / Asset Intercept Gate: never record findings targeting
+		// blocked or out-of-scope domains when task/global intercept rules exist.
+		if reason := t.checkFindingScopeGate(input); reason != "" {
+			return actool.Errorf(reason), nil
+		}
+		// Advisory deterministic FP pre-check: suppress obvious false positives
+		// (e.g. Bearer-only CSRF, third-party embed error-only SSRF) unless force_register=true.
+		if !a.ForceRegister {
+			if fp := AssessFalsePositiveRisk(FPGateInput{
+				Name:      input.Name,
+				VulnClass: input.VulnClass,
+				Severity:  input.Severity,
+				Summary:   input.Summary,
+				Evidence:  input.Evidence,
+			}); fp.Downgrade {
+				res := map[string]any{
+					"evidence_status": "fp_guard_suppressed",
+					"reasons":         fp.Reasons,
+					"note": fmt.Sprintf("Deterministic FP guard flagged this candidate (%s), so it was not registered. "+
+						"Verify the exploitability and proof quality; if genuinely valid and distinct, call report_finding again with force_register=true.",
+						strings.Join(fp.Reasons, "; ")),
+				}
+				raw, _ := json.Marshal(res)
+				return actool.Text(fmt.Sprintf("finding suppressed by FP guard (%s) — not registered\n%s", strings.Join(fp.Reasons, "; "), raw)), nil
+			}
+		}
 		// Advisory dedup (agent/triage.go): a decision model answers "same defect as
 		// an already registered finding?" in one small request instead of a
 		// main-model turn. A confident duplicate is not registered a second time —

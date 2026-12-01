@@ -2873,5 +2873,16 @@
   "Start paused (queue this bounty without starting immediately)": "以暂停状态创建（加入队列而不立即启动）",
   "Optional: link to a Company (keep empty for standalone bounties)": "可选：关联公司（独立赏金项目请留空）",
   "Queue Bounty": "加入赏金队列",
-  "Launch Bounty": "启动赏金任务"
+  "Launch Bounty": "启动赏金任务",
+  "Enforce strict in-scope allowlist (block all unlisted domains)": "强制严格范围内白名单（拦截所有未列出的域名）",
+  "Triage confidence threshold must be between 0 and 1": "分诊置信度阈值必须在 0 到 1 之间",
+  "Saved triage & deduplication config": "已保存分诊与去重配置",
+  "Finding deduplication & triage LLM": "漏洞去重与分诊 LLM",
+  "Select an LLM profile to automatically deduplicate findings (including same-backend vhost aliases) and screen false positives before verification. Applies dynamically to running and future tasks.": "选择一个 LLM 配置以在验证前自动对漏洞去重（包括同一后端的虚拟主机别名）并筛查误报。动态适用于正在运行和未来的任务。",
+  "Triage LLM profile": "分诊 LLM 配置",
+  "Off (disabled)": "关闭（已禁用）",
+  "Duplicate suppression confidence (0.0 – 1.0)": "重复抑制置信度阈值（0.0 – 1.0）",
+  "Disclosure report copied to clipboard": "漏洞披露报告已复制到剪贴板",
+  "Failed to copy to clipboard": "复制到剪贴板失败",
+  "Copy Report": "复制报告"
 }

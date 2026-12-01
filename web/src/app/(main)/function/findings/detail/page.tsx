@@ -5,7 +5,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
-import { ArrowLeftIcon, ArrowUpRightIcon, ShieldAlertIcon } from "lucide-react";
+import { ArrowLeftIcon, ArrowUpRightIcon, CopyIcon, ShieldAlertIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { CopyButton } from "@/components/copy-button";
@@ -137,6 +137,35 @@ function FindingDetailInner() {
 
   const [reverifying, setReverifying] = React.useState(false);
 
+  const copyDisclosureReport = React.useCallback(async () => {
+    if (!finding) return;
+    const assets = (finding.assets ?? []).map((a) => `- ${a.label || a.id}`).join("\n");
+    const parts = [
+      `# ${finding.name || finding.vulnclass}`,
+      "",
+      `- **Severity**: ${finding.severity.toUpperCase()}`,
+      `- **Weakness / Class**: ${finding.vulnclass}`,
+      `- **Verification**: ${finding.verification_status ?? "unverified"}${finding.poe_level ? ` (POE L${finding.poe_level})` : ""}`,
+      ...(assets ? ["", "## Affected Assets", assets] : []),
+      "",
+      "## Summary",
+      finding.summary || "(none)",
+      "",
+      "## Steps to Reproduce & Evidence",
+      "```",
+      finding.evidence || "(none)",
+      "```",
+      ...(finding.counterevidence?.trim() ? ["", "## Counterevidence & Controls", finding.counterevidence.trim()] : []),
+      ...(finding.confidence_rationale?.trim() ? ["", "## Confidence Rationale", finding.confidence_rationale.trim()] : []),
+    ];
+    try {
+      await navigator.clipboard.writeText(parts.join("\n"));
+      toast.success(t("Disclosure report copied to clipboard"));
+    } catch {
+      toast.error(t("Failed to copy to clipboard"));
+    }
+  }, [finding]);
+
   const handleReverify = React.useCallback(async () => {
     if (!finding || reverifying) return;
     setReverifying(true);
@@ -207,6 +236,10 @@ function FindingDetailInner() {
             onClick={() => void handleReverify()}
           >
             {reverifying ? t("Verifying…") : t("Re-verify")}
+          </Button>
+          <Button type="button" size="xs" variant="outline" onClick={() => void copyDisclosureReport()}>
+            <CopyIcon className="mr-1 size-3" />
+            {t("Copy Report")}
           </Button>
           {finding.inherited && finding.source_task_id && (
             <Badge variant="outline">{t("Source task #{id} · read-only", { id: finding.source_task_id })}</Badge>

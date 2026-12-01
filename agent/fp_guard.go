@@ -14,6 +14,7 @@ type FPGateInput struct {
 	VulnClass      string
 	Severity       string
 	Summary        string
+	Evidence       string
 	POELevel       int
 	Quotes         []string
 	ProofBodies    []string // response head + body strings
@@ -244,10 +245,15 @@ func AssessFalsePositiveRisk(in FPGateInput) FPGateResult {
 	// Authorization: Bearer without any Cookie session header is not exploitable
 	// cross-site because browsers never auto-attach Bearer tokens.
 	isCSRF := strings.Contains(kind, "csrf") || strings.Contains(kind, "cross-site request forgery") || strings.Contains(kind, "cross site request forgery")
-	if isCSRF && len(in.ProofBodies) > 0 {
+	combinedProof := make([]string, 0, len(in.ProofBodies)+1)
+	combinedProof = append(combinedProof, in.ProofBodies...)
+	if strings.TrimSpace(in.Evidence) != "" {
+		combinedProof = append(combinedProof, in.Evidence)
+	}
+	if isCSRF && len(combinedProof) > 0 {
 		sawBearer := false
 		sawCookie := false
-		for _, raw := range in.ProofBodies {
+		for _, raw := range combinedProof {
 			low := strings.ToLower(raw)
 			if strings.Contains(low, "authorization: bearer") {
 				sawBearer = true
@@ -259,6 +265,29 @@ func AssessFalsePositiveRisk(in FPGateInput) FPGateResult {
 		if sawBearer && !sawCookie && !strings.Contains(kind, "cookie") {
 			score += 50
 			reasons = append(reasons, "CSRF claim on Bearer-token-only endpoint without cookie session")
+		}
+	}
+
+	// 11. Third-Party Embed Error-Only SSRF Guard: link-preview / oEmbed wrappers
+	// (e.g. Iframely) that reject internal IPs with generic fetch errors do not
+	// prove internal SSRF without actual internal response data or OOB proof.
+	if isSSRF && len(combinedProof) > 0 {
+		allText := strings.ToLower(strings.Join(combinedProof, "\n"))
+		hasThirdPartyEmbed := strings.Contains(allText, "iframely.net") ||
+			strings.Contains(allText, "oembed") ||
+			strings.Contains(allText, "embed.ly") ||
+			strings.Contains(allText, "microlink.io")
+		hasGenericFetchErr := strings.Contains(allText, "error fetching") ||
+			strings.Contains(allText, "internalservererror") ||
+			strings.Contains(allText, "failed to fetch")
+		hasInternalData := strings.Contains(allText, "ami-id") ||
+			strings.Contains(allText, "instance-id") ||
+			strings.Contains(allText, "iam/security-credentials") ||
+			strings.Contains(allText, "root:x:0:0") ||
+			strings.Contains(allText, "metadata-flavor: google")
+		if hasThirdPartyEmbed && hasGenericFetchErr && !hasInternalData {
+			score += 50
+			reasons = append(reasons, "SSRF claim relies on third-party link-preview/embed service error without internal response proof")
 		}
 	}
 
