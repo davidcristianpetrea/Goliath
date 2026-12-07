@@ -176,3 +176,90 @@ func TestAssessFalsePositiveRisk_ThirdPartyEmbedSSRF(t *testing.T) {
 		t.Fatalf("expected SSRF with real metadata body NOT to trigger downgrade, got %+v", resReal)
 	}
 }
+
+func TestAssessFalsePositiveRisk_IdenticalProofBodiesPlaceholder(t *testing.T) {
+	// Wolt-style: every object id returns the same byte-identical placeholder asset.
+	res := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "IDOR exposes private logo via /files/{id}/logo.gif",
+		VulnClass: "IDOR",
+		Severity:  "high",
+		POELevel:  3,
+		ProofBodies: []string{
+			"HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\n\r\nGIF89a placeholder bytes",
+			"HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\n\r\nGIF89a placeholder bytes",
+		},
+	})
+	if !res.Downgrade {
+		t.Fatalf("expected identical placeholder proofs for IDOR to downgrade, got %+v", res)
+	}
+
+	// Control: genuinely different per-object responses must NOT downgrade on this basis.
+	resReal := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "IDOR exposes other users' profile",
+		VulnClass: "IDOR",
+		Severity:  "high",
+		POELevel:  3,
+		ProofBodies: []string{
+			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"id\":1,\"name\":\"Alice\",\"ssn\":\"111\"}",
+			"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"id\":2,\"name\":\"Bob\",\"ssn\":\"222\"}",
+		},
+	})
+	if resReal.Downgrade {
+		t.Fatalf("expected distinct per-object IDOR proofs NOT to downgrade, got %+v", resReal)
+	}
+}
+
+func TestAssessFalsePositiveRisk_NoImpactTokenRejectedEverywhere(t *testing.T) {
+	res := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "Broken access control: forged scope=* token",
+		VulnClass: "Broken Access Control",
+		Severity:  "high",
+		POELevel:  3,
+		ProofBodies: []string{
+			"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n\r\n{\"error\":\"unauthorized\"}",
+			"HTTP/1.1 415 Unsupported Media Type\r\nContent-Type: application/json\r\n\r\n{\"error\":\"unsupported\"}",
+		},
+	})
+	if !res.Downgrade {
+		t.Fatalf("expected a minted token rejected everywhere (401/415) to downgrade, got %+v", res)
+	}
+}
+
+func TestAssessFalsePositiveRisk_DNSEmailHygiene(t *testing.T) {
+	res := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "No DNSSEC and SPF record ends in ~all (softfail)",
+		VulnClass: "Misconfiguration",
+		Severity:  "high",
+		POELevel:  3,
+	})
+	if !res.Downgrade {
+		t.Fatalf("expected DNS/email hygiene at high severity to downgrade, got %+v", res)
+	}
+
+	// Control: subdomain takeover is a real issue and must NOT be downgraded by this rule.
+	resTakeover := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "Subdomain takeover via dangling CNAME",
+		VulnClass: "Subdomain Takeover",
+		Severity:  "high",
+		POELevel:  3,
+		ProofBodies: []string{
+			"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html>attacker-controlled page served from claimed bucket</html>",
+		},
+	})
+	if resTakeover.Downgrade {
+		t.Fatalf("expected subdomain takeover NOT to be downgraded as DNS hygiene, got %+v", resTakeover)
+	}
+}
+
+func TestAssessFalsePositiveRisk_SelfXSS(t *testing.T) {
+	res := AssessFalsePositiveRisk(FPGateInput{
+		Name:      "Self-XSS in profile bio",
+		VulnClass: "XSS",
+		Severity:  "medium",
+		Summary:   "Victim must paste the payload into their own browser devtools console to trigger.",
+		POELevel:  3,
+	})
+	if !res.Downgrade {
+		t.Fatalf("expected self-XSS to downgrade, got %+v", res)
+	}
+}

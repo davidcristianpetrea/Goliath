@@ -69,7 +69,10 @@ func AssessFalsePositiveRisk(in FPGateInput) FPGateResult {
 		strings.Contains(kind, "sql injection") || strings.Contains(kind, "sqli") ||
 		strings.Contains(kind, "command injection") || strings.Contains(kind, "rce") ||
 		strings.Contains(kind, "ssrf") || strings.Contains(kind, "idor") ||
-		strings.Contains(kind, "auth bypass") || strings.Contains(kind, "authentication bypass")
+		strings.Contains(kind, "auth bypass") || strings.Contains(kind, "authentication bypass") ||
+		strings.Contains(kind, "broken access") || strings.Contains(kind, "access control") ||
+		strings.Contains(kind, "bola") || strings.Contains(kind, "insecure direct object") ||
+		strings.Contains(kind, "privilege escalation") || strings.Contains(kind, "unauthorized access")
 
 	// 1. Check bound HTTP proof responses for non-executable Content-Type on XSS,
 	//    4xx/5xx error-page-only reflections, soft-404/SPA shells, and wildcard CORS.
@@ -291,6 +294,49 @@ func AssessFalsePositiveRisk(in FPGateInput) FPGateResult {
 		}
 	}
 
+	// 12. Access/IDOR proof bodies all byte-identical across different object
+	// references: no per-object data was returned, i.e. a shared placeholder,
+	// CDN default asset, or default response rather than real cross-object access.
+	// (Catches the "every id returns the same placeholder GIF" class of IDOR FP.)
+	if (isInjectionOrAccess || isDisclosureOrExposure) && len(in.ProofBodies) >= 2 {
+		first := normalizeFPBody(stripHTTPHead(in.ProofBodies[0]))
+		allIdentical := first != ""
+		for _, p := range in.ProofBodies[1:] {
+			if normalizeFPBody(stripHTTPHead(p)) != first {
+				allIdentical = false
+				break
+			}
+		}
+		if allIdentical {
+			score += 45
+			reasons = append(reasons, "all proof responses for different object references are byte-identical (shared placeholder/default, not per-object data)")
+		}
+	}
+
+	// 13. DNS / email hygiene best-practice (SPF/DKIM/DMARC/DNSSEC/CAA, mail
+	// spoofing) rated High/Critical: mature programs treat these as informational
+	// absent a concrete spoofing exploit. Subdomain takeover is deliberately excluded.
+	isDNSEmailHygiene := (strings.Contains(kind, "dmarc") || strings.Contains(kind, "dkim") ||
+		strings.Contains(kind, "dnssec") || strings.Contains(kind, "caa record") ||
+		strings.Contains(kind, "spf record") || strings.Contains(kind, "spf softfail") ||
+		strings.Contains(kind, "~all") || strings.Contains(kind, "softfail") ||
+		strings.Contains(kind, "email spoof") || strings.Contains(kind, "mail spoof")) &&
+		!strings.Contains(kind, "takeover") && !strings.Contains(kind, "dangling")
+	if isDNSEmailHygiene && (sev == "high" || sev == "critical") {
+		score += 45
+		reasons = append(reasons, "DNS/email hygiene best-practice (SPF/DKIM/DMARC/DNSSEC/CAA) rated High/Critical without a concrete spoofing exploit")
+	}
+
+	// 14. Self-XSS: requires the victim to paste attacker-controlled script into
+	// their own browser console/devtools; not a cross-user vulnerability.
+	isSelfXSS := strings.Contains(kind, "self-xss") || strings.Contains(kind, "self xss") ||
+		(isXSS && (strings.Contains(kind, "devtools") || strings.Contains(kind, "developer console") ||
+			(strings.Contains(kind, "paste") && strings.Contains(kind, "console"))))
+	if isSelfXSS {
+		score += 55
+		reasons = append(reasons, "self-XSS requires the victim to paste script into their own console; not a cross-user vulnerability")
+	}
+
 	downgrade := score >= 45
 	suggested := ""
 	if downgrade {
@@ -362,7 +408,7 @@ func isNonExecutableXSSContentType(ct string) bool {
 
 func isBenignErrorStatus(code int) bool {
 	switch code {
-	case 400, 403, 404, 405, 410, 502, 503:
+	case 400, 401, 403, 404, 405, 406, 410, 415, 502, 503:
 		return true
 	default:
 		return false
