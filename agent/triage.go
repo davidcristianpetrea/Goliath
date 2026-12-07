@@ -377,6 +377,10 @@ func (t *ToolSet) triageDuplicate(ctx context.Context, in db.RecordFindingInput)
 	if err := t.ts.PopulateFindingTrafficIDs(nodes); err != nil {
 		slog.Warn("[triage] populate finding ids failed", "err", err)
 	}
+	// Drop dismissed findings (false_positive/ignored/duplicate) from the dedup
+	// pool so a valid new finding is never suppressed as a "duplicate" of a dead
+	// one. Mirrors the deterministic fingerprint path, which already skips these.
+	nodes = t.dropDismissedFindings(nodes)
 	existing := triageCandidates(nodes, in)
 	if len(existing) == 0 {
 		slog.Info("[triage] skip: no usable existing findings", "nodes", len(nodes))
@@ -414,6 +418,38 @@ func withNodeID(ans DuplicateAnswer, existing []TriageCandidate) DuplicateAnswer
 	return ans
 }
 
+// dropDismissedFindings removes nodes whose finding has been dismissed
+// (false_positive/ignored/duplicate) from the dedup pool, so the LLM judge is
+// never offered a dead finding to match a genuine new one against. Reads the
+// authoritative findings.status via FindingDedupMetadata — the same source and
+// helper the deterministic fingerprint path uses — so the two dedup paths agree
+// by construction. Fails open (keeps all nodes) on a metadata error, matching
+// triage's fail-open stance.
+func (t *ToolSet) dropDismissedFindings(nodes []*db.Node) []*db.Node {
+	ids := make([]int64, 0, len(nodes))
+	for _, n := range nodes {
+		if n != nil && n.FindingID > 0 {
+			ids = append(ids, n.FindingID)
+		}
+	}
+	if len(ids) == 0 {
+		return nodes
+	}
+	meta, err := t.ts.FindingDedupMetadata(ids)
+	if err != nil {
+		slog.Warn("[triage] dismissed-status filter skipped: load metadata failed", "err", err)
+		return nodes
+	}
+	out := make([]*db.Node, 0, len(nodes))
+	for _, n := range nodes {
+		if n != nil && n.FindingID > 0 && isDismissedFindingStatus(meta[n.FindingID].Status) {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
 // triageCandidates reduces finding nodes to question candidates: nodes without a
 // finding row are skipped, the rest ranked by relevance to the candidate (see
 // triageRelevant) and capped. Findings inherited from a directly related task are
@@ -431,6 +467,12 @@ func triageCandidates(nodes []*db.Node, in db.RecordFindingInput) []TriageCandid
 	for _, n := range triageRelevant(usable, in, triageMaxExisting) {
 		var p map[string]any
 		_ = json.Unmarshal(n.Payload, &p)
+		// Belt-and-suspenders: also honor the status mirrored into the node payload
+		// (SetFindingStatus writes payload.{status}), covering the fail-open case
+		// where dropDismissedFindings could not load metadata.
+		if isDismissedFindingStatus(strField(p, "status")) {
+			continue
+		}
 		out = append(out, TriageCandidate{
 			FindingID: n.FindingID,
 			NodeID:    n.ID,

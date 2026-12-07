@@ -46,9 +46,14 @@ func (c *ChatTriageClient) Duplicate(ctx context.Context, cand TriageCandidate, 
 	defer cancel()
 
 	msg, _, _, err := c.Provider.Complete(ctx, llm.CompletionRequest{
-		System:    []string{"You are a strict security finding deduplication judge. Output valid JSON only, no markdown fences."},
+		// "detailed thinking off" is the Nemotron switch to skip reasoning for a
+		// short JSON verdict (harmless to non-Nemotron providers). MaxTokens is kept
+		// generous (8192, matching the connection-test budget) so that if a reasoning
+		// model does think, it still has room to finish and emit the JSON instead of
+		// truncating mid-thought -> parse error -> this dedup gate silently failing open.
+		System:    []string{"detailed thinking off. You are a strict security finding deduplication judge. Output valid JSON only, no markdown fences."},
 		Messages:  []llm.Message{llm.UserText(prompt)},
-		MaxTokens: 1024,
+		MaxTokens: 8192,
 	})
 	if err != nil {
 		return DuplicateAnswer{}, err
@@ -100,9 +105,11 @@ func (c *ChatTriageClient) EvaluateFalsePositive(ctx context.Context, cand Triag
 	defer cancel()
 
 	msg, _, _, err := c.Provider.Complete(ctx, llm.CompletionRequest{
-		System:    []string{"You are a senior AppSec triage reviewer. Output valid JSON only, no markdown fences."},
+		// See Duplicate(): "detailed thinking off" + a generous MaxTokens so a
+		// reasoning model never truncates mid-thought and makes the FP screen fail open.
+		System:    []string{"detailed thinking off. You are a senior AppSec triage reviewer. Output valid JSON only, no markdown fences."},
 		Messages:  []llm.Message{llm.UserText(prompt)},
-		MaxTokens: 1024,
+		MaxTokens: 8192,
 	})
 	if err != nil {
 		return FPReviewResult{}, err

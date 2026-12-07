@@ -17,15 +17,21 @@ func (t *ToolSet) checkFindingScopeGate(input db.RecordFindingInput) string {
 	if t == nil || t.as == nil || t.taskID <= 0 {
 		return ""
 	}
+	// Fail closed: a rule-load error must not evaluate as an empty rule set
+	// (= allow all) and silently drop the task's allow-list. Mirrors insertAssets
+	// and CheckAssetsIntercept, which refuse on the same two reads. A rejected
+	// report_finding is recoverable (the agent re-calls once the datastore
+	// recovers); a silent out-of-scope submission is the mission's hardest penalty.
 	blockRules, err := t.as.ListAssetInterceptRules()
 	if err != nil {
-		return ""
+		return "scope gate unavailable: could not read global interception rules; not registering to avoid an out-of-scope submission"
 	}
-	var allowRules []db.AssetInterceptRule
-	if tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID); err == nil {
-		blockRules = append(blockRules, tb...)
-		allowRules = ta
+	tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID)
+	if err != nil {
+		return "scope gate unavailable: could not read task interception/allow rules; not registering to avoid an out-of-scope submission"
 	}
+	blockRules = append(blockRules, tb...)
+	allowRules := ta
 	if len(blockRules) == 0 && len(allowRules) == 0 {
 		return ""
 	}
@@ -42,29 +48,36 @@ func (t *ToolSet) checkFindingScopeGate(input db.RecordFindingInput) string {
 		}
 	}
 
-	// Fallback when no AssetIDs were passed: check explicit http(s) URLs in Name+Summary.
-	// Allow if at least one extracted host is in-scope (prevents false rejections on
-	// findings that mention an external redirect target alongside an in-scope host).
-	matches := reFindingURL.FindAllString(input.Name+" "+input.Summary, -1)
-	var rejectReason string
-	checked := 0
+	// Fallback when no AssetIDs were passed: check explicit http(s) URLs in
+	// Name+Summary+Evidence. Evidence is where the PoC/target URL usually lives,
+	// matching the inputs the FP guard already scans.
+	matches := reFindingURL.FindAllString(input.Name+" "+input.Summary+" "+input.Evidence, -1)
+	var hosts, urls []string
 	for _, raw := range matches {
 		u, err := url.Parse(strings.TrimRight(raw, ".,;)"))
 		if err != nil || u.Hostname() == "" {
 			continue
 		}
-		checked++
-		host := strings.ToLower(u.Hostname())
-		d := db.EvaluateAssetGate(blockRules, allowRules, []string{host}, nil, []string{u.String()})
-		if d.Allowed {
-			return ""
-		}
-		if rejectReason == "" {
-			rejectReason = d.Reason
-		}
+		hosts = append(hosts, strings.ToLower(u.Hostname()))
+		urls = append(urls, u.String())
 	}
-	if checked > 0 && rejectReason != "" {
-		return "finding targets blocked/out-of-scope host: " + rejectReason
+	if len(hosts) == 0 {
+		return ""
+	}
+	// BLOCK pass: block rules are absolute. Any mentioned host that hits a block
+	// rule rejects even when another mentioned host is in scope. (A valid finding
+	// that merely references a blocked host is intentionally dropped here: a lost
+	// finding is far cheaper than an out-of-scope submission. allowRules is passed
+	// nil so only the block stage can fire.)
+	if d := db.EvaluateAssetGate(blockRules, nil, hosts, nil, urls); !d.Allowed {
+		return "finding targets blocked/out-of-scope host: " + d.Reason
+	}
+	// ALLOW pass: no host was blocked; require at least one mentioned host to be
+	// in the allow scope (disjunctive). Inert when no allow rules are configured,
+	// so a finding mentioning an external redirect/SSRF target alongside an
+	// in-scope host is still accepted (the original anti-false-rejection intent).
+	if d := db.EvaluateAssetGate(nil, allowRules, hosts, nil, urls); !d.Allowed {
+		return "finding targets blocked/out-of-scope host: " + d.Reason
 	}
 	return ""
 }
