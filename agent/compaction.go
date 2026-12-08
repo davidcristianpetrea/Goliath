@@ -550,6 +550,20 @@ func isThinkingBetweenToolsError(err error) bool {
 	return strings.Contains(msg, "between_tools") && strings.Contains(msg, "thinking")
 }
 
+// compactionMaxTokens is the output budget for a §4 body call. The digest itself
+// is short (a few hundred tokens), but a reasoning model counts its reasoning
+// tokens against this same cap. A reasoning model on an OpenAI-compatible
+// endpoint (e.g. NVIDIA Nemotron on NIM) cannot be switched out of thinking
+// through the SDK — its "thinking":{"type":"disabled"} is ignored, and the only
+// NIM knob that works (chat_template_kwargs:{"thinking":false}) is not
+// expressible here — so the budget must simply be large enough for reasoning
+// plus the visible digest. Measured: a large cold block burns ~3.5k reasoning
+// tokens, so the old 4096 left too little headroom and a big block returned
+// finish="length" with an EMPTY visible body ("empty body from model"), stalling
+// compaction. 16384 gives ~4x margin and is inert for non-reasoning models,
+// which stop at end_turn well under the cap.
+const compactionMaxTokens = 16384
+
 // compress runs the §4 body LLM call on one block. Uses the same model the agent
 // runs on without forcing thinking.type="disabled" (models such as Claude Sonnet
 // 5.5 reject {"type":"disabled"} with HTTP 400; inheriting the profile's working
@@ -558,7 +572,7 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystem},
 		Messages:  []llm.Message{llm.UserText(buildCompressionInput(g, b, nodeByID))},
-		MaxTokens: 4096,
+		MaxTokens: compactionMaxTokens,
 	}
 	msg, _, _, err := c.prov.Complete(ctx, req)
 	if err != nil && isThinkingBetweenToolsError(err) {
@@ -570,9 +584,15 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 	}
 	body := strings.TrimSpace(msg.Text())
 	if body == "" {
-		// Reasoning models occasionally consume output budget or emit an empty final
-		// message; retry once with an explicit instruction to output the digest.
+		// A reasoning model can still spend the whole (even enlarged) budget on
+		// reasoning for an unusually large block and emit an empty final message
+		// (finish="length"), which the SDK surfaces as-is rather than retrying
+		// (a max_tokens truncation is the caller's to escalate). Retry once with
+		// DOUBLE the budget and an explicit instruction to output the digest:
+		// raising the cap is what actually unblocks a length truncation — a
+		// same-budget retry (as this once was) just truncates identically.
 		retryReq := req
+		retryReq.MaxTokens = compactionMaxTokens * 2
 		retryReq.Messages = append(append([]llm.Message(nil), req.Messages...),
 			llm.UserText("Output the plain-text digest directly in your response body."),
 		)
