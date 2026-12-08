@@ -5,6 +5,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -271,6 +272,15 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 		return nil
 	}
 	gid := int(p.GID)
+	// Self-heal legitimate cross-directory hard links before the shareRunDirs check
+	// below. A captured-asset deduplicator (an external crawl tool) can hard-link an
+	// identical file across two task instance directories; shareWithExecGroup then
+	// refuses the Nlink>1 file, and because that check runs only here at startup, the
+	// first service restart after such a scan would fail to boot. This only de-links
+	// inodes whose every link is inside the run-directory subtrees, so it can never
+	// turn a secret into a group-readable copy; anything else is left for shareRunDirs
+	// to refuse, so the security tripwire is unchanged.
+	breakSharedHardlinks(dataDir)
 	if err := shareRunDirs(dataDir, gid); err != nil {
 		return fmt.Errorf("share the run directories with the executor group: %w", err)
 	}
@@ -493,6 +503,129 @@ func shareRunDirs(dataDir string, gid int) error {
 			}
 		}
 	}
+	return nil
+}
+
+// breakSharedHardlinks gives each regular file under the run-directory subtrees
+// (tasks/ and sessions/) its own inode when all of that inode's hard links live
+// inside those subtrees. shareWithExecGroup refuses any Nlink>1 regular file (so a
+// file hard-linked to a secret can never be chowned into the executor group), and
+// that check runs only at startup, so a captured-asset deduplicator that hard-links
+// an identical file across two task instance directories would brick the next boot.
+//
+// It is deliberately narrow and cannot leak a secret: it de-links an inode only when
+// every one of its links was found inside tasks/ or sessions/, content that
+// shareRunDirs already shares with the executor group, so giving each path its own
+// copy grants the executor nothing it would not otherwise receive. An inode with any
+// link outside those subtrees (a key, the config file, the MITM CA, or anything else)
+// is left untouched for shareWithExecGroup to refuse. Startup runs before any executor
+// process exists, so there is no concurrent writer to race. Best effort: a file it
+// cannot de-link is logged and left for the share check.
+func breakSharedHardlinks(dataDir string) {
+	roots := []string{filepath.Join(dataDir, "tasks"), filepath.Join(dataDir, "sessions")}
+
+	// Pass 1: per inode, count how many of its hard links live inside the subtrees
+	// and record the inode's total link count.
+	linksInTree := map[uint64]int{}
+	totalLinks := map[uint64]uint64{}
+	for _, root := range roots {
+		_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			info, e := d.Info()
+			if e != nil || !info.Mode().IsRegular() {
+				return nil
+			}
+			st, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || st.Nlink <= 1 {
+				return nil
+			}
+			linksInTree[uint64(st.Ino)]++
+			totalLinks[uint64(st.Ino)] = uint64(st.Nlink)
+			return nil
+		})
+	}
+
+	// An inode is safe to de-link only when every one of its hard links was found
+	// inside the shared subtrees.
+	safe := map[uint64]bool{}
+	for ino, n := range totalLinks {
+		if uint64(linksInTree[ino]) == n {
+			safe[ino] = true
+		}
+	}
+	if len(safe) == 0 {
+		return
+	}
+
+	// Pass 2: give each safe, multiply-linked file its own inode.
+	for _, root := range roots {
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			info, e := d.Info()
+			if e != nil || !info.Mode().IsRegular() {
+				return nil
+			}
+			st, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || !safe[uint64(st.Ino)] {
+				return nil
+			}
+			if err := breakHardlink(path, info); err != nil {
+				log.Printf("[exec] could not de-link %s (left for the share check): %v", path, err)
+			}
+			return nil
+		})
+	}
+}
+
+// breakHardlink replaces path with an independent copy of its content so the file no
+// longer shares an inode with any other link. The caller has established that every
+// link to this inode is inside the run-directory subtrees, so the content is not a
+// secret. The copy is written in the same directory and renamed over the name; the
+// original owner and permission bits are kept, and shareRunDirs sets the final group
+// and mode afterwards. Startup holds no concurrent writer, so the path rename is safe.
+func breakHardlink(path string, info fs.FileInfo) error {
+	src, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".delink-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	renamed := false
+	defer func() {
+		tmp.Close()
+		if !renamed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := io.Copy(tmp, src); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
+		return err
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		_ = tmp.Chown(int(st.Uid), int(st.Gid))
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	renamed = true
 	return nil
 }
 
