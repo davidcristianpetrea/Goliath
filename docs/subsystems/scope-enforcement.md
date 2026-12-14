@@ -256,3 +256,25 @@ gate never consults `task_scope`. The two layers are orthogonal by design.
   enforcement at all — it relies entirely on the agent honouring `task_scope` and
   on the finding gate at submission time. For an autonomous bounty platform the
   safer default may be gate-on for any task created from a bounty brief.
+
+## Hardening applied (branch `davidcristianpetrea/ScopeHardening`)
+
+- **Brief-created tasks default the gate ON (I-1).** `resolveTargetGate(opt,
+  fromBounty)` (`db/tasks.go`) turns the gate on by default when
+  `TaskCreateOptions.FromBounty` is set; an explicit operator choice still wins,
+  and manual/orchestration/API tasks are unchanged (closes R-SCOPE-3).
+- **This is only safe because in-scope hosts are pre-seeded.** The brief
+  create-path (`server/bounty_task.go`) writes exact `(host, port)` **exemptions**
+  for each concrete in-scope host/IP (ports 80/443), so in-scope traffic flows
+  without a per-host approval storm. Exemptions were chosen over pins: an
+  exemption needs no DNS resolution at creation and the pin model's only writer is
+  the human-approval path (a pin needs resolved IPs and would require a
+  system-origin writer). The void rule (`exemptionHolds`/`voidsExemption`) still
+  neutralises any pre-seeded name that resolves to a private/metadata address, and
+  block rules are matched before exemptions, so a pre-seed can never reach
+  internal infra or override another task's block. In-scope **wildcards and
+  CIDRs** cannot be expressed as an exact exemption and are left to raise an
+  approval (conservative).
+- **Out-of-scope URL entries become host rules (I-3).** See
+  `bounty-scope-and-task-creation.md`; a host/CIDR block rule cannot be evaded the
+  way a URL rule can (R-SCOPE-1).
