@@ -117,19 +117,13 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 	out := []db.TargetExemption{}
 	seen := map[string]bool{}
 	for _, e := range list {
-		kind, host, ok := normalizeHost(e.Host, true)
-		switch {
-		case !ok || kind == TargetCIDR || kind == TargetDomain && !validHostname(host):
-			return nil, "", fmt.Errorf("%w: %q is not an exact host name or IP address", ErrInvalidExemption, e.Host)
-		case e.Port < 1 || e.Port > 65535:
-			return nil, "", fmt.Errorf("%w: %s needs a port between 1 and 65535, got %d", ErrInvalidExemption, host, e.Port)
+		norm, err := normalizeExemption(e)
+		if err != nil {
+			return nil, "", err
 		}
-		if err := ValidateExemptionHost(host); err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrInvalidExemption, err)
-		}
-		if key := db.TargetKey(host, e.Port); !seen[key] {
+		if key := db.TargetKey(norm.Host, norm.Port); !seen[key] {
 			seen[key] = true
-			out = append(out, db.TargetExemption{Host: host, Port: e.Port, Note: strings.TrimSpace(e.Note)})
+			out = append(out, norm)
 		}
 	}
 	raw, err := json.Marshal(out)
@@ -143,6 +137,65 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 	return out, digest, nil
 }
 
+// normalizeExemption validates and canonicalises one exemption entry: an exact
+// host name or IP literal (no wildcard, suffix or CIDR) and a port 1..65535,
+// that is not an address which can never be exempt (ValidateExemptionHost).
+func normalizeExemption(e db.TargetExemption) (db.TargetExemption, error) {
+	kind, host, ok := normalizeHost(e.Host, true)
+	switch {
+	case !ok || kind == TargetCIDR || kind == TargetDomain && !validHostname(host):
+		return db.TargetExemption{}, fmt.Errorf("%w: %q is not an exact host name or IP address", ErrInvalidExemption, e.Host)
+	case e.Port < 1 || e.Port > 65535:
+		return db.TargetExemption{}, fmt.Errorf("%w: %s needs a port between 1 and 65535, got %d", ErrInvalidExemption, host, e.Port)
+	}
+	if err := ValidateExemptionHost(host); err != nil {
+		return db.TargetExemption{}, fmt.Errorf("%w: %v", ErrInvalidExemption, err)
+	}
+	return db.TargetExemption{Host: host, Port: e.Port, Note: strings.TrimSpace(e.Note)}, nil
+}
+
+// AddTaskExemptions persists per-task target-gate exemptions (SH-1): unlike
+// SetExemptions, these exempt (host, port) only for taskID, never globally.
+// Invalid or unsafe entries (a wildcard, a CIDR, a non-exemptible address) are
+// dropped rather than failing the whole call, because this feeds the best-effort
+// auto pre-seed of a brief's in-scope hosts. It returns the valid, normalised,
+// de-duplicated entries actually offered to the store.
+func (i *Interceptor) AddTaskExemptions(taskID int64, list []db.TargetExemption, origin string) ([]db.TargetExemption, error) {
+	if taskID <= 0 {
+		return nil, nil
+	}
+	valid := []db.TargetExemption{}
+	seen := map[string]bool{}
+	for _, e := range list {
+		norm, err := normalizeExemption(e)
+		if err != nil {
+			continue
+		}
+		if key := db.TargetKey(norm.Host, norm.Port); !seen[key] {
+			seen[key] = true
+			valid = append(valid, norm)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, nil
+	}
+	if _, err := i.db.AddTaskTargetExemptions(taskID, valid, origin); err != nil {
+		return nil, err
+	}
+	return valid, nil
+}
+
+// TaskExemptions returns the exemptions stored for one task.
+func (i *Interceptor) TaskExemptions(taskID int64) ([]db.TargetExemption, error) {
+	return i.targets.TaskExemptions(db.TargetScopeRef{TaskID: taskID})
+}
+
+// RemoveTaskExemptions deletes every exemption stored for one task (explicit
+// teardown; task deletion also cascades them away). Returns the number removed.
+func (i *Interceptor) RemoveTaskExemptions(taskID int64) (int, error) {
+	return i.db.DeleteTaskTargetExemptions(taskID)
+}
+
 // exemptions is the exemption list as one gated call sees it.
 type exemptions struct {
 	derived map[string]bool // db.TargetKey(host, port)
@@ -150,8 +203,14 @@ type exemptions struct {
 	digest  string // of the stored list
 }
 
-func (i *Interceptor) loadExemptions() (exemptions, error) {
+func (i *Interceptor) loadExemptions(scope db.TargetScopeRef) (exemptions, error) {
 	stored, digest, err := i.targets.Exemptions()
+	if err != nil {
+		return exemptions{}, err
+	}
+	// Per-task exemptions (SH-1): a scope reads the global list plus only its own
+	// task's rows, so a host auto-seeded for one task never exempts it in another.
+	taskStored, err := i.targets.TaskExemptions(scope)
 	if err != nil {
 		return exemptions{}, err
 	}
@@ -160,6 +219,9 @@ func (i *Interceptor) loadExemptions() (exemptions, error) {
 		ex.derived[db.TargetKey(e.Host, e.Port)] = true
 	}
 	for _, e := range stored {
+		ex.stored[db.TargetKey(e.Host, e.Port)] = true
+	}
+	for _, e := range taskStored {
 		ex.stored[db.TargetKey(e.Host, e.Port)] = true
 	}
 	return ex, nil

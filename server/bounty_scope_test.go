@@ -167,21 +167,6 @@ func TestBountyInScopeExemptions_ExplicitPort(t *testing.T) {
 	}
 }
 
-func TestMergeExemptions_PreservesCurrent(t *testing.T) {
-	current := []db.TargetExemption{{Host: "kept.example.com", Port: 443, Note: "operator"}}
-	add := []db.TargetExemption{
-		{Host: "kept.example.com", Port: 443, Note: "dup — must not duplicate"},
-		{Host: "new.example.com", Port: 80, Note: "seed"},
-	}
-	out := mergeExemptions(current, add)
-	if len(out) != 2 {
-		t.Fatalf("want 2 merged entries, got %d: %+v", len(out), out)
-	}
-	if out[0].Host != "kept.example.com" || out[0].Note != "operator" {
-		t.Fatalf("current entry not preserved verbatim: %+v", out[0])
-	}
-}
-
 func TestBountyTaskScope(t *testing.T) {
 	cases := []struct {
 		asset     ParsedBountyAsset

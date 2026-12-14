@@ -107,17 +107,20 @@ func (s *Server) createTaskFromBounty(w http.ResponseWriter, r *http.Request) {
 
 	// Piece 2 (pre-seed): with the gate on, exempt each concrete in-scope host on
 	// the standard web ports so in-scope traffic flows without a per-host approval
-	// storm. Best-effort: a failure to pre-seed never loses the created task, it
+	// storm. These are written PER-TASK (SH-1), not into the global exemption
+	// list, so an in-scope host of this program never exempts the same host in
+	// another gated task, and the task's seeds are torn down when the task is
+	// deleted. Best-effort: a failure to pre-seed never loses the created task, it
 	// only means those hosts raise an approval on first contact.
 	var exemptWarning string
 	seeded := bountyInScopeExemptions(req.InScope)
+	var seededN int
 	if gateOn && len(seeded) > 0 {
-		current, _, exErr := s.m.interceptor.Exemptions()
+		stored, exErr := s.m.interceptor.AddTaskExemptions(taskNum, seeded, "system")
 		if exErr != nil {
-			exemptWarning = "could not read exemptions: " + exErr.Error()
-		} else if _, _, setErr := s.m.interceptor.SetExemptions(mergeExemptions(current, seeded), s.approver(r)); setErr != nil {
-			exemptWarning = "could not pre-seed in-scope exemptions: " + setErr.Error()
+			exemptWarning = "could not pre-seed in-scope exemptions: " + exErr.Error()
 		}
+		seededN = len(stored)
 	}
 
 	// Range boundary: seed task_scope from in-scope assets (best-effort per item).
@@ -157,7 +160,7 @@ func (s *Server) createTaskFromBounty(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.Printf("[task] created bounty task #%s «%s» (%s)", t.ID, req.Name,
-		bountyScopeSummary(blockCount, len(rules)-blockCount, seeded, gateOn))
+		bountyScopeSummary(blockCount, len(rules)-blockCount, seededN, gateOn))
 
 	s.launchTask(t, req.Description+" "+req.Goal, false)
 	if req.Paused {
@@ -170,7 +173,7 @@ func (s *Server) createTaskFromBounty(w http.ResponseWriter, r *http.Request) {
 		"task":                taskDTO(t, s.resolvedTaskStatus(t)),
 		"target_gate":         gateOn,
 		"block_rules":         blockCount,
-		"in_scope_exemptions": len(seeded),
+		"in_scope_exemptions": seededN,
 	}
 	if exemptWarning != "" {
 		resp["exemption_warning"] = exemptWarning

@@ -266,7 +266,11 @@ gate never consults `task_scope`. The two layers are orthogonal by design.
 - **This is only safe because in-scope hosts are pre-seeded.** The brief
   create-path (`server/bounty_task.go`) writes exact `(host, port)` **exemptions**
   for each concrete in-scope host/IP (ports 80/443), so in-scope traffic flows
-  without a per-host approval storm. Exemptions were chosen over pins: an
+  without a per-host approval storm. These are stored **per task** in
+  `task_target_exempt_hosts` and consulted by the gate under the task scope
+  (`loadExemptions(scope)`, mirroring `target_pins`), so an in-scope host seeded
+  for one program never exempts it in another gated task (SH-1); they cascade away
+  when the task is deleted. Exemptions were chosen over pins: an
   exemption needs no DNS resolution at creation and the pin model's only writer is
   the human-approval path (a pin needs resolved IPs and would require a
   system-origin writer). The void rule (`exemptionHolds`/`voidsExemption`) still

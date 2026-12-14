@@ -207,30 +207,9 @@ func bountyTaskScope(a ParsedBountyAsset) (kind, value, reason string, ok bool) 
 	return "subdomain", host, reason, true
 }
 
-// mergeExemptions returns the union of the current exemption list and the
-// proposed pre-seed entries, keyed on (host, port), with current entries kept as
-// they are. The caller passes the result to SetExemptions (which replaces the
-// whole list), so the merge preserves every operator-set exemption.
-func mergeExemptions(current, add []db.TargetExemption) []db.TargetExemption {
-	out := append([]db.TargetExemption(nil), current...)
-	seen := map[string]bool{}
-	for _, e := range current {
-		seen[db.TargetKey(e.Host, e.Port)] = true
-	}
-	for _, e := range add {
-		key := db.TargetKey(e.Host, e.Port)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, e)
-	}
-	return out
-}
-
 // bountyScopeSummary is a short, human-readable account of what a brief→task
 // mapping produced, for the create response and the server log.
-func bountyScopeSummary(blocks, allows int, exempt []db.TargetExemption, gate bool) string {
+func bountyScopeSummary(blocks, allows, exemptCount int, gate bool) string {
 	return fmt.Sprintf("gate=%v, block_rules=%d, allow_rules=%d, in_scope_exemptions=%d",
-		gate, blocks, allows, len(exempt))
+		gate, blocks, allows, exemptCount)
 }

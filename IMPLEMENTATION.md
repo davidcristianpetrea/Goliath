@@ -69,9 +69,8 @@ and the task's hint about exemption wildcards does **not** match it:
 each **concrete** in-scope host/IP on the standard web ports **80 and 443** (plus
 any explicit in-scope URL port). Wildcards, CIDRs and mobile IDs are **skipped**
 and left to raise an approval — the correct conservative behaviour for an
-unbounded scope. The endpoint merges these into the stored list
-(`mergeExemptions`, preserving every operator entry) and calls `SetExemptions`,
-which validates and drops anything unsafe.
+unbounded scope. The endpoint persists these **per-task** (see SH-1 below), not
+into the global list; `AddTaskExemptions` validates and drops anything unsafe.
 
 Safety properties I relied on:
 - A stored name exemption is **voided at check time** if the host resolves to a
@@ -118,8 +117,58 @@ through the pure `resolveTargetGate` helper, not an integration test.
 2. **In-scope wildcards/CIDRs** are intentionally left to approval. A future
    task-scoped, system-origin pin (with an added origin column + auto writer) could
    pre-seed these without weakening human-approval semantics — a larger change.
-3. Exemptions are **global**; an in-scope pre-seed is reachable by every gated
-   scope (still bounded by block rules and the void rule). A task-scoped exemption
-   list would tighten this.
+3. ~~Exemptions are **global**~~ — **fixed, see SH-1 below.**
 4. Frontend typecheck/build was not run (no `node_modules`, offline); the TS
    changes reuse existing types and remove the now-dead client-side mapping.
+
+---
+
+## SH-1 fix — per-task exemptions (follow-up)
+
+**Problem.** The first cut pre-seeded in-scope hosts into the single **global**
+exemption row (`SettingTargetExemptHosts`) via `SetExemptions`. A host made
+approval-exempt for program A then bypassed the gate in *every* other gated task,
+and the list grew unbounded — a cross-task weakening of a gate whose whole point
+is to be trustworthy per task.
+
+**Mechanism chosen: task-scope the exemptions (the preferred option).** The gate
+already resolves the dialing task (`targetCheck.ref`, `TargetScopeRef.TaskID`) and
+reads pins per-scope, so exemptions can be scoped the same way with no gate
+redesign:
+
+- New additive table **`task_target_exempt_hosts`** (`task_id` FK
+  `ON DELETE CASCADE`, `host`, `port`, `origin`, unique on
+  `(task_id, host, port)`) + migration `0016_…`. `origin='system'` marks an auto
+  pre-seed, distinct from a manual entry.
+- `db.AddTaskTargetExemptions` / `TaskTargetExemptions` / `DeleteTaskTargetExemptions`.
+- The gate's `targetStore` gains `TaskExemptions(scope)`; `loadExemptions(scope)`
+  now merges the global list **and only the current task's rows** into the stored
+  set. `Interceptor.AddTaskExemptions/TaskExemptions/RemoveTaskExemptions` validate
+  (reusing the factored `normalizeExemption`) and persist; invalid/unsafe entries
+  are dropped (best-effort seed) rather than failing task creation.
+- `createTaskFromBounty` now calls `AddTaskExemptions(taskID, seeded, "system")`
+  instead of writing the global list. The global/manual `SetExemptions` path and
+  the built-in package-source seeds are unchanged.
+
+**Why not revoke-on-completion.** That was the fallback for when task-scoping
+needs a large gate redesign; it does not here, and it leaves a cross-task window
+while tasks overlap. Task-scoping removes the window entirely.
+
+**No residual cross-task window.** A seeded exemption is consulted only for its
+own `task_id`; another task never sees it. Teardown is automatic (FK cascade on
+task deletion) and the per-task unique index bounds growth to one task's in-scope
+list. The manual/global exemption path is untouched, so a genuinely global
+operator exemption still works everywhere by design.
+
+**Tests.** `intercept/TestTaskScopedExemptionIsPerTask` (fake store, no DB) proves
+a seed for task 7 exempts the host for task 7 but task 8 still raises an approval
+for the same host — the exact SH-1 property. `db/TestTaskTargetExemptions`
+(Postgres, skipped here) covers add/dedup/list/isolation/explicit-delete and the
+FK cascade.
+
+## Post-merge note (for the coordinator)
+
+QuickWins' `docs/SECURITY-POSTURE.md` line "target gate defaults OFF for briefs"
+becomes stale once this branch merges (brief-created tasks now default the gate
+ON). That file is on the other branch — not edited here — and needs a one-line
+update post-merge.

@@ -104,10 +104,12 @@ cannot be weakened by a client bug and is covered by Go tests
   `exact_domain`+`fuzzy_domain` (host and subdomains), `cidr`, or `exact_ip`
   rules from each out-of-scope asset — including the hostname of a URL asset —
   instead of a string-fragile `exact_url`/`fuzzy_url` rule (closes R-BOUNTY-1).
-- **In-scope pre-seed (F2).** `bountyInScopeExemptions` writes exact
+- **In-scope pre-seed (F2, SH-1).** `bountyInScopeExemptions` writes exact
   `(host, port)` target-gate exemptions for each concrete in-scope host/IP on
   ports 80/443 so a gated brief-task reaches its own in-scope hosts without a
-  per-host approval storm. Wildcards and CIDRs are left to raise approval.
+  per-host approval storm. They are stored **per task** (`task_target_exempt_hosts`,
+  consulted under the task scope like `target_pins`), so they never leak to another
+  task. Wildcards and CIDRs are left to raise approval.
 - **Gate default-on (I-1).** `TaskCreateOptions.FromBounty` makes a brief-created
   task default `target_gate` on (operator may opt out); see
   `scope-enforcement.md` and `db/tasks.go resolveTargetGate` (closes R-BOUNTY-2).

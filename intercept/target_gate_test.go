@@ -17,13 +17,14 @@ import (
 // fakeStore is the gate's store without a database. approve and revoke do what
 // the decide endpoint and the revoke route do to the pins.
 type fakeStore struct {
-	mu     sync.Mutex
-	rules  []db.AssetInterceptRule
-	pins   []*db.TargetPin
-	exempt []db.TargetExemption
-	fail   map[string]error // by method name
-	reads  int
-	logged []db.TargetDecision
+	mu         sync.Mutex
+	rules      []db.AssetInterceptRule
+	pins       []*db.TargetPin
+	exempt     []db.TargetExemption
+	taskExempt map[int64][]db.TargetExemption // per-task exemptions, keyed by task id (SH-1)
+	fail       map[string]error               // by method name
+	reads      int
+	logged     []db.TargetDecision
 }
 
 func (s *fakeStore) read(method string) error {
@@ -55,6 +56,15 @@ func (s *fakeStore) ActivePins(_ db.TargetScopeRef, host string, port int) ([]*d
 
 func (s *fakeStore) Exemptions() ([]db.TargetExemption, string, error) {
 	return s.exempt, fmt.Sprintf("digest-%d", len(s.exempt)), s.read("Exemptions")
+}
+
+func (s *fakeStore) TaskExemptions(scope db.TargetScopeRef) ([]db.TargetExemption, error) {
+	if err := s.read("TaskExemptions"); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.taskExempt[scope.TaskID], nil
 }
 
 func (s *fakeStore) LogDecision(r db.TargetDecision) error {
@@ -1063,5 +1073,28 @@ func TestSystemResolverAndLimits(t *testing.T) {
 	}
 	if !slices.Contains(res.ips, "127.0.0.1") && !slices.Contains(res.ips, "::1") {
 		t.Fatalf("localhost = %v, want a loopback address", res.ips)
+	}
+}
+
+// A per-task exemption (SH-1) exempts the host for its own task only: the same
+// host in another gated task is not exempt and raises an approval. This is the
+// property the global exemption list could not provide.
+func TestTaskScopedExemptionIsPerTask(t *testing.T) {
+	g := newGate(t)
+	g.res.set("app.example.com", "203.0.113.7")
+	// Seeded for task 7 only (the fixture scope's task).
+	g.store.taskExempt = map[int64][]db.TargetExemption{
+		7: {{Host: "app.example.com", Port: 443, Note: "in-scope (auto pre-seed)"}},
+	}
+
+	// Task 7 reaches the host without an approval.
+	g.passes("task 7 exempt", g.fetch(appURL))
+
+	// Task 8 (same host, no block rule, no pin, no exemption) must raise one
+	// approval — the cross-task leak SH-1 was about.
+	other := TargetScope{TaskID: "8", Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: g.ic}
+	reqs, res := g.ic.CheckTargets(context.Background(), other, "WebFetch", []byte(`{"url":"`+appURL+`"}`))
+	if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "app.example.com" || reqs[0].Port != 443 {
+		t.Fatalf("task 8: requests=%+v result=%+v, want one approval request for app.example.com:443", reqs, res)
 	}
 }
