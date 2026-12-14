@@ -11,7 +11,7 @@
 An actively reworked, open-source (AGPL-3.0) fork of [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX).
 
 [![License](https://img.shields.io/badge/License-AGPL--3.0-101012)](LICENSE)
-[![Go](https://img.shields.io/badge/Go-1.26-09090b)](go.mod)
+[![Go](https://img.shields.io/badge/Go-1.26.11-09090b)](go.mod)
 
 [Quick Start (Proxmox LXC / No Docker)](#quick-start-proxmox-lxc--no-docker) · [NVIDIA NIM & Local Models](#nvidia-nim--local-models) · [What Goliath Improves](#what-goliath-improves) · [Docker Compose](#docker-compose)
 
@@ -26,7 +26,7 @@ An actively reworked, open-source (AGPL-3.0) fork of [Autumn-27/ARTEX](https://g
 | **Deployment** | Built primarily around Docker & Docker Compose | **First-class Proxmox LXC / Debian / Ubuntu installer** (`scripts/lxc-install.sh`, `scripts/proxmox-create-lxc.sh`) with zero Docker dependency, `--from-release`, LXC-safe `systemd` unit, `goliath-ctl` CLI (`update`, `trust-ca`, `doctor`, `backup`), and `GOLIATH_*` env aliases |
 | **Runtime Tooling** | Assumes Docker image tools exist on `PATH` | **Runtime CLI tool inventory** (`agent/tool_inventory.go`) probes `PATH`, feeds agents only installed tools, and displays live status in **System → Tools** |
 | **NVIDIA NIM & Local LLMs** | Ollama regex 400 crash, `max_tokens` context overflow, local OpenAI key gate, private LAN SSRF block | **One-click provider presets** (NVIDIA NIM Cloud/Local, Ollama, vLLM, LM Studio, llama.cpp, OpenRouter, Gemini), **0-based ascending LLM pool priority** (0 = highest) with bounded circuit-breaker jitter, **auto-detected context windows**, **keyless local OpenAI**, **Allow Private/LAN** toggle (metadata IPs still blocked), `Retry-After` 429 backoff, and `/api/tags` fallback |
-| **False-Positive Defense & Compaction** | LLM triage locked to custom llama.cpp `/v1/systemone` endpoint; weak deterministic checks | **9-rule Deterministic FP Guard** (`agent/fp_guard.go`: XSS `Content-Type`/escaping/CSP, 4xx/5xx-only, baseline-identical & soft-404/SPA shell, SSRF 3xx-only, header/CORS/rate-limit inflation) + **Universal `ChatTriageClient`** (dedup & live FP judge across all proof bodies) + **Brotli/Zstd** verification + **Re-verify** button + resilient cold-graph compaction retries |
+| **False-Positive Defense & Compaction** | LLM triage locked to custom llama.cpp `/v1/systemone` endpoint; weak deterministic checks | **14-rule Deterministic FP Guard** (`agent/fp_guard.go`: XSS `Content-Type`/escaping/CSP, 4xx/5xx-only, baseline-identical & soft-404/SPA shell, SSRF 3xx-only, header/CORS/rate-limit inflation) + **Universal `ChatTriageClient`** (dedup & live FP judge across all proof bodies) + **Brotli/Zstd** verification + **Re-verify** button + resilient cold-graph compaction retries |
 | **Web UI & Mobile Experience** | Default light theme, glare on auth panels, desktop-only tables | **Goliath Teal/Carbon** theme (`#080e12` / `#38d9d4`) & Deep Matte Carbon dark mode inspired by [davidpetrea.ro](https://davidpetrea.ro), **mobile-first responsive UI** (bottom nav bar, mobile task/finding cards, collapsible chat & filter drawers, auto-closing sidebar), pure-vector **GOLIATH** wordmark, and HackerOne/Bugcrowd scope paste parser |
 
 ---
