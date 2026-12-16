@@ -307,12 +307,17 @@ type Manager struct {
 const (
 	settingTrafficCapture      = "traffic_capture"
 	settingAgentTrafficBinding = "agent_traffic_binding"
-	settingWebSearchOn         = "web_search_enabled"
-	settingWebSearchBackend    = "web_search_backend"
-	settingBraveKey            = "brave_search_api_key"
-	settingTavilyKey           = "tavily_search_api_key"
-	settingKeenableKey         = "keenable_search_api_key"
-	settingWebSearchProxy      = "web_search_proxy"
+	// settingGoalMetRequireVerified is the opt-in goal_met gate (I-10). When true,
+	// the goal_met completion escape hatch refuses to finish a task without at least
+	// one verified finding (or a per-run operator override). Default false = off,
+	// preserving prior behavior. See agent/goal_met_gate.go.
+	settingGoalMetRequireVerified = "goal_met_require_verified"
+	settingWebSearchOn            = "web_search_enabled"
+	settingWebSearchBackend       = "web_search_backend"
+	settingBraveKey               = "brave_search_api_key"
+	settingTavilyKey              = "tavily_search_api_key"
+	settingKeenableKey            = "keenable_search_api_key"
+	settingWebSearchProxy         = "web_search_proxy"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.

@@ -171,7 +171,15 @@ type ToolSet struct {
 	ownerNode int64
 	GoalMet   bool
 	Reason    string
-	writes    WriteCounts
+	// goalMetVerifiedOverride, when true, exempts this run from the opt-in
+	// goal_met verified-finding requirement (IMPROVEMENTS.md I-10): the operator's
+	// explicit escape hatch for a legitimate non-finding (recon / tool_output-fact)
+	// completion. Zero value = no override; wired from a per-task operator setting.
+	goalMetVerifiedOverride bool
+	// countVerifiedFindings counts the task's verified findings for the goal_met
+	// gate. nil = fall back to ts.CountVerifiedFindings; injectable for tests.
+	countVerifiedFindings func(taskID int64) (int, error)
+	writes                WriteCounts
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
 	killWork func(intentID int64) error
@@ -1571,6 +1579,11 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 			}
 			if open > 0 {
 				return actool.Errorf(fmt.Sprintf("goal_met refused: %d of %d goals of this task are still open; the task stays open. Prove each one with prove_goal(goal_id, evidence_id, reason): the task completes automatically when its last goal is marked met.", open, len(goals))), nil
+			}
+			// Opt-in verified-finding gate (I-10): default OFF. When ON, goal_met
+			// cannot complete a task without a verified finding or an operator override.
+			if msg := t.enforceGoalMetFindingGate(); msg != "" {
+				return actool.Errorf(msg), nil
 			}
 			t.GoalMet = true
 			t.Reason = a.Reason
