@@ -76,6 +76,7 @@ import type {
   NotificationFilter,
   NotificationMeta,
   ParsedBounty,
+  ParsedBountyAsset,
   PromptVar,
   PromptVersion,
   ProxyProfilesResponse,
