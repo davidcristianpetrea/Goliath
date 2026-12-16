@@ -154,6 +154,14 @@ func (a *Asset) interceptCandidates() (domains, ips, urls []string) {
 	return domains, ips, urls
 }
 
+// InterceptCandidates is the exported form of interceptCandidates: the domain,
+// IP and URL strings an asset contributes to EvaluateAssetGate. Callers outside
+// this package (e.g. the pre-submission readiness check) use it to run the same
+// scope gate the finding pipeline uses, without reaching into unexported state.
+func (a *Asset) InterceptCandidates() (domains, ips, urls []string) {
+	return a.interceptCandidates()
+}
+
 // InterceptLabel returns a short identifier for the asset, used in explanatory
 // messages to the agent.
 func (a *Asset) InterceptLabel() string {
