@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/Autumn-27/artex/metrics"
 )
 
 // LLMUsage is one lightweight LLM-call metering row — the always-on usage ledger,
@@ -55,6 +57,10 @@ WHERE task_id=$1 AND worker IN ('planner', 'worker', 'judge', 'compactor')`, tas
 // InsertLLMUsage appends one metering row. Best-effort: callers log and continue on
 // error (a lost metering row must never break the LLM call).
 func (d *DB) InsertLLMUsage(u *LLMUsage) error {
+	// Mirror the metered call into Prometheus (bounded labels only: lane + status;
+	// never task id, model, or any target identifier). Done regardless of the DB
+	// write outcome below so the counters reflect calls actually made.
+	metrics.RecordLLMUsage(u.Worker, u.Status, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite)
 	var expID any
 	if u.ExplorationID > 0 {
 		expID = u.ExplorationID

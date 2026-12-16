@@ -128,6 +128,21 @@ jobs:
           go-version-file: go.mod
           go-package: ./...
 
+  # FP-guard regression eval (I-4): run the labelled synthetic corpus through
+  # the real AssessFalsePositiveRisk and assert precision/recall floors, so a
+  # silent regression in the FP-guard heuristics or weights fails here with a
+  # legible status rather than being buried in the full suite. Needs no Postgres
+  # (the test is pure and reads a committed corpus), so it is its own fast job.
+  fp-guard-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: fp-guard regression corpus
+        run: go test ./agent -run TestFPGuardRegressionCorpus -count=1 -v
+
   shell:
     runs-on: ubuntu-latest
     steps:

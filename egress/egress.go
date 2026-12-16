@@ -28,6 +28,7 @@ import (
 	"unicode"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/metrics"
 )
 
 // Profile is one noise level. The zero Profile is off. Later levers (scanner
@@ -456,6 +457,9 @@ func (d dynamicTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 const maxSharedBody = 2 << 20 // a larger response is neither coalesced nor cached
 
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Count one governed outbound request. Aggregate only: the host is a live
+	// target identifier and never becomes a label (see metrics cardinality rule).
+	metrics.EgressRequest()
 	if ua := t.g.p.UserAgent; ua != "" && req.Header.Get("User-Agent") == "" {
 		req = req.Clone(req.Context())
 		req.Header.Set("User-Agent", ua)

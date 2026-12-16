@@ -21,6 +21,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/metrics"
 	"github.com/Autumn-27/artex/server"
 )
 
@@ -227,6 +228,20 @@ func run() int {
 		log.Fatalf("open stores: %v", err)
 	}
 	defer mgr.Close()
+
+	// Optional OpenTelemetry tracing. No-op unless an OTLP endpoint is configured
+	// via the standard OTEL_* env vars, so nothing breaks without a collector.
+	traceShutdown, err := metrics.InitTracing(ctx)
+	if err != nil {
+		slog.Warn("[observability] OTLP tracing init failed; continuing without tracing", "err", err)
+	} else if metrics.TracingEnabled() {
+		slog.Info("[observability] OTLP tracing enabled")
+	}
+	defer func() {
+		sdCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = traceShutdown(sdCtx)
+	}()
 
 	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation))
 	// ReadTimeout bounds how long the request headers and body may take to arrive.

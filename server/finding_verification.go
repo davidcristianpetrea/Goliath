@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
+	"github.com/Autumn-27/artex/metrics"
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
 )
@@ -175,6 +176,7 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 					Evidence:  f.Evidence,
 					POELevel:  poe,
 				}); fp.Downgrade {
+					metrics.FPGuard("downgrade")
 					return db.VerificationUnverified, "no proof traffic bound; FP guard: " + strings.Join(fp.Reasons, "; ")
 				}
 			}
@@ -250,6 +252,7 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 			cand.Summary = f.Summary
 		}
 		if fp := agent.AssessFalsePositiveRisk(fpIn); fp.Downgrade {
+			metrics.FPGuard("downgrade")
 			return db.VerificationUnverified, "FP guard: " + strings.Join(fp.Reasons, "; ")
 		}
 		if len(fpIn.ProofBodies) > 0 {

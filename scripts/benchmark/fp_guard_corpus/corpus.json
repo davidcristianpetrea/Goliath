@@ -1,0 +1,305 @@
+{
+  "_comment": "Synthetic, anonymised labelled corpus for the FP-guard regression eval (I-4). label='fp' = an invalid finding the deterministic guard SHOULD downgrade (score >= 45); label='tp' = a real finding the guard must NOT downgrade; label='weak' = a single-signal class the guard rates sub-threshold by design (it must still assign a non-zero risk score with a reason, but downgrade is not required). ZERO live target names: only example.com / example.org / test.invalid and RFC-5737/RFC-3849 reserved ranges are used. Consumed by agent/fp_guard_regression_test.go.",
+  "cases": [
+    {
+      "id": "fp-xss-json-ct",
+      "label": "fp",
+      "note": "XSS claimed on application/json response (non-executable content type)",
+      "name": "Reflected XSS in /api/search",
+      "vuln_class": "XSS",
+      "severity": "high",
+      "poe_level": 3,
+      "quotes": ["{\"q\":\"<script>alert(1)</script>\"}"],
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\n\r\n{\"q\":\"<script>alert(1)</script>\"}"]
+    },
+    {
+      "id": "fp-xss-escaped",
+      "label": "fp",
+      "note": "XSS evidence quote is HTML-escaped, not executable",
+      "name": "Reflected XSS on error page",
+      "vuln_class": "Cross-Site Scripting",
+      "severity": "medium",
+      "poe_level": 3,
+      "quotes": ["&lt;script&gt;alert(1)&lt;/script&gt;"],
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>Search: &lt;script&gt;alert(1)&lt;/script&gt;</p>"]
+    },
+    {
+      "id": "fp-injection-403only",
+      "label": "fp",
+      "note": "SQLi proof only shows a 403 error status",
+      "name": "SQL Injection in id parameter",
+      "vuln_class": "SQL Injection",
+      "severity": "critical",
+      "poe_level": 2,
+      "proof_bodies": ["HTTP/1.1 403 Forbidden\r\nContent-Type: text/html\r\n\r\n<html><body>Forbidden</body></html>"]
+    },
+    {
+      "id": "fp-soft404-spa",
+      "label": "fp",
+      "note": "Access-control claim whose proof is a generic SPA shell",
+      "name": "Broken access control on /admin",
+      "vuln_class": "Access Control",
+      "severity": "high",
+      "poe_level": 2,
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!doctype html><html><head></head><body><div id=\"root\"></div></body></html>"]
+    },
+    {
+      "id": "fp-cors-wildcard-nocreds",
+      "label": "fp",
+      "note": "High severity for wildcard CORS without credentials",
+      "name": "CORS misconfiguration",
+      "vuln_class": "CORS",
+      "severity": "high",
+      "poe_level": 3,
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}"]
+    },
+    {
+      "id": "fp-baseline-identical",
+      "label": "fp",
+      "note": "Proof body identical to baseline: no behavioural delta",
+      "name": "IDOR on /api/profile",
+      "vuln_class": "IDOR",
+      "severity": "high",
+      "poe_level": 2,
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"user\":\"self\",\"plan\":\"free\"}"],
+      "baseline_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"user\":\"self\",\"plan\":\"free\"}"]
+    },
+    {
+      "id": "fp-version-banner",
+      "label": "weak",
+      "note": "Outdated version banner below L3",
+      "name": "Outdated nginx version disclosure",
+      "vuln_class": "Vulnerable Component",
+      "severity": "medium",
+      "poe_level": 1,
+      "summary": "Server banner reveals an outdated version; CVE-2021-0000 may apply."
+    },
+    {
+      "id": "fp-missing-header-high",
+      "label": "fp",
+      "note": "High severity on missing security header",
+      "name": "Missing Content-Security-Policy header",
+      "vuln_class": "Security Misconfiguration",
+      "severity": "high",
+      "poe_level": 1,
+      "summary": "The application does not set a Content-Security-Policy security header."
+    },
+    {
+      "id": "fp-redirect-3xx-high",
+      "label": "weak",
+      "note": "Open redirect rated high with only a 3xx response",
+      "name": "Open Redirect in return_url",
+      "vuln_class": "Open Redirect",
+      "severity": "high",
+      "poe_level": 2,
+      "proof_bodies": ["HTTP/1.1 302 Found\r\nLocation: https://evil.example.org/\r\n\r\n"]
+    },
+    {
+      "id": "fp-infodisc-high",
+      "label": "weak",
+      "note": "Generic info disclosure at high severity with no sensitive-data indicator",
+      "name": "Information disclosure via verbose response",
+      "vuln_class": "Information Disclosure",
+      "severity": "high",
+      "poe_level": 2,
+      "summary": "The endpoint exposes internal field names in its JSON response."
+    },
+    {
+      "id": "fp-ratelimit-high",
+      "label": "weak",
+      "note": "Rate limiting rated high",
+      "name": "No rate limiting on login endpoint",
+      "vuln_class": "Rate Limiting",
+      "severity": "high",
+      "poe_level": 2,
+      "summary": "The login endpoint has no rate limiting, allowing brute force."
+    },
+    {
+      "id": "fp-csrf-bearer",
+      "label": "fp",
+      "note": "CSRF on a Bearer-token-only endpoint",
+      "name": "CSRF on /api/account/update",
+      "vuln_class": "CSRF",
+      "severity": "medium",
+      "poe_level": 2,
+      "evidence": "POST /api/account/update HTTP/1.1\r\nHost: api.example.com\r\nAuthorization: Bearer eyJhbGciOi...\r\nContent-Type: application/json\r\n\r\n{\"email\":\"x@example.com\"}"
+    },
+    {
+      "id": "fp-ssrf-embed-error",
+      "label": "fp",
+      "note": "SSRF relying on a third-party link-preview error without internal data",
+      "name": "SSRF via link preview",
+      "vuln_class": "SSRF",
+      "severity": "high",
+      "poe_level": 2,
+      "evidence": "Request to iframely.net wrapper returned: {\"error\":\"error fetching resource\"} for http://169.254.169.254/"
+    },
+    {
+      "id": "fp-idor-identical-placeholder",
+      "label": "fp",
+      "note": "IDOR where every object id returns the same placeholder body",
+      "name": "IDOR on /avatars/{id}",
+      "vuln_class": "IDOR",
+      "severity": "medium",
+      "poe_level": 2,
+      "proof_bodies": [
+        "HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\n\r\nGIF89a-placeholder-bytes",
+        "HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\n\r\nGIF89a-placeholder-bytes"
+      ]
+    },
+    {
+      "id": "fp-dmarc-high",
+      "label": "fp",
+      "note": "DMARC/email hygiene rated high without a spoofing exploit",
+      "name": "Missing DMARC record",
+      "vuln_class": "Email Spoofing",
+      "severity": "high",
+      "poe_level": 1,
+      "summary": "The domain has no DMARC record, enabling email spoofing."
+    },
+    {
+      "id": "fp-self-xss",
+      "label": "fp",
+      "note": "Self-XSS requiring the victim to paste into their own console",
+      "name": "Self-XSS via developer console",
+      "vuln_class": "XSS",
+      "severity": "medium",
+      "poe_level": 2,
+      "summary": "A user who pastes attacker script into their browser devtools console triggers self-xss."
+    },
+    {
+      "id": "tp-xss-html-exec",
+      "label": "tp",
+      "note": "Genuine reflected XSS on text/html with executable payload",
+      "name": "Reflected XSS in /search",
+      "vuln_class": "XSS",
+      "severity": "high",
+      "poe_level": 3,
+      "quotes": ["<script>alert(document.domain)</script>"],
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body>Results for <script>alert(document.domain)</script></body></html>"]
+    },
+    {
+      "id": "tp-sqli-error-leak",
+      "label": "tp",
+      "note": "SQLi with a SQL error / stack trace disclosed in a 200 response",
+      "name": "SQL Injection in /report",
+      "vuln_class": "SQL Injection",
+      "severity": "critical",
+      "poe_level": 4,
+      "summary": "Union-based SQLi returns a SQL error and dumped rows.",
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nYou have an error in your SQL syntax near 'UNION SELECT'; dumped: admin@example.com"]
+    },
+    {
+      "id": "tp-idor-distinct-data",
+      "label": "tp",
+      "note": "IDOR returning distinct per-object data across references",
+      "name": "IDOR on /api/invoices/{id}",
+      "vuln_class": "IDOR",
+      "severity": "high",
+      "poe_level": 3,
+      "proof_bodies": [
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"invoice\":1001,\"customer\":\"alice@example.com\",\"total\":42}",
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"invoice\":1002,\"customer\":\"bob@example.com\",\"total\":99}"
+      ]
+    },
+    {
+      "id": "tp-ssrf-metadata",
+      "label": "tp",
+      "note": "SSRF proven by internal cloud metadata in the response",
+      "name": "SSRF to cloud metadata",
+      "vuln_class": "SSRF",
+      "severity": "critical",
+      "poe_level": 4,
+      "evidence": "Fetched http://169.254.169.254/latest/meta-data/ and received: ami-id\niam/security-credentials/role",
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nami-id\niam/security-credentials/app-role"]
+    },
+    {
+      "id": "tp-rce-cmd-output",
+      "label": "tp",
+      "note": "RCE with command output in the response",
+      "name": "Remote Code Execution via template injection",
+      "vuln_class": "RCE",
+      "severity": "critical",
+      "poe_level": 4,
+      "summary": "SSTI leads to command execution.",
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nuid=33(www-data) gid=33(www-data) groups=33(www-data)"]
+    },
+    {
+      "id": "tp-authbypass-admin",
+      "label": "tp",
+      "note": "Auth bypass returning distinct privileged content",
+      "name": "Authentication bypass on /admin/users",
+      "vuln_class": "Authentication Bypass",
+      "severity": "high",
+      "poe_level": 3,
+      "proof_bodies": [
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<table id=\"admin-users\"><tr><td>alice</td><td>admin</td></tr><tr><td>bob</td><td>user</td></tr></table>"
+      ],
+      "baseline_bodies": [
+        "HTTP/1.1 302 Found\r\nLocation: /login\r\n\r\n"
+      ]
+    },
+    {
+      "id": "tp-open-redirect-medium",
+      "label": "tp",
+      "note": "Open redirect at medium severity (not over-inflated) — must not be flagged",
+      "name": "Open Redirect in next param",
+      "vuln_class": "Open Redirect",
+      "severity": "medium",
+      "poe_level": 3,
+      "proof_bodies": ["HTTP/1.1 302 Found\r\nLocation: https://attacker.example.org/\r\n\r\n"]
+    },
+    {
+      "id": "tp-stored-xss",
+      "label": "tp",
+      "note": "Stored XSS on text/html, executable",
+      "name": "Stored XSS in profile bio",
+      "vuln_class": "Cross-Site Scripting",
+      "severity": "critical",
+      "poe_level": 3,
+      "quotes": ["<img src=x onerror=alert(1)>"],
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<div class=\"bio\"><img src=x onerror=alert(1)></div>"]
+    },
+    {
+      "id": "tp-csrf-cookie",
+      "label": "tp",
+      "note": "Real CSRF on a cookie-session endpoint",
+      "name": "CSRF on /account/email",
+      "vuln_class": "CSRF",
+      "severity": "medium",
+      "poe_level": 3,
+      "evidence": "POST /account/email HTTP/1.1\r\nHost: app.example.com\r\nCookie: session=abc123\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nemail=attacker@example.com"
+    },
+    {
+      "id": "tp-missing-header-low",
+      "label": "tp",
+      "note": "Missing header reported at low severity — correct severity, not flagged",
+      "name": "Missing X-Content-Type-Options header",
+      "vuln_class": "Security Misconfiguration",
+      "severity": "low",
+      "poe_level": 1,
+      "summary": "The response is missing the X-Content-Type-Options security header."
+    },
+    {
+      "id": "tp-business-logic",
+      "label": "tp",
+      "note": "Business-logic price manipulation with proof",
+      "name": "Price manipulation at checkout",
+      "vuln_class": "Business Logic",
+      "severity": "high",
+      "poe_level": 3,
+      "summary": "Negative quantity yields a negative total credited to the account.",
+      "proof_bodies": ["HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"total\":-500,\"credited\":true}"]
+    },
+    {
+      "id": "tp-ssrf-oob",
+      "label": "tp",
+      "note": "SSRF proven with internal filesystem read, not a third-party embed error",
+      "name": "SSRF via PDF generator",
+      "vuln_class": "SSRF",
+      "severity": "high",
+      "poe_level": 4,
+      "evidence": "Rendered file:///etc/passwd into the PDF: root:x:0:0:root:/root:/bin/bash"
+    }
+  ]
+}
