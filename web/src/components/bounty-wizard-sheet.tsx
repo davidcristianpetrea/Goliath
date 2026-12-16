@@ -30,7 +30,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type {
-  AssetInterceptRuleInput,
   Company,
   ParsedBounty,
   ParsedBountyAsset,
@@ -47,75 +46,6 @@ const TIMEBOX_OPTIONS = [
   { label: "48h", seconds: 48 * 3600 },
   { label: "No limit", seconds: 0 },
 ] as const;
-
-function toInterceptBlockRule(asset: ParsedBountyAsset): AssetInterceptRuleInput | null {
-  const val = asset.value.trim();
-  if (!val) return null;
-  if (asset.kind === "wildcard" || val.startsWith("*.")) {
-    const clean = val.replace(/^\*\./, ".").toLowerCase();
-    return { enabled: true, action: "block", kind: "fuzzy_domain", pattern: clean, note: asset.note || "Out of scope" };
-  }
-  if (asset.kind === "cidr") {
-    return { enabled: true, action: "block", kind: "cidr", pattern: val, note: asset.note || "Out of scope" };
-  }
-  if (asset.kind === "ip") {
-    return { enabled: true, action: "block", kind: "exact_ip", pattern: val, note: asset.note || "Out of scope" };
-  }
-  if (asset.kind === "url" || val.startsWith("http://") || val.startsWith("https://")) {
-    return { enabled: true, action: "block", kind: "fuzzy_url", pattern: val, note: asset.note || "Out of scope" };
-  }
-  return { enabled: true, action: "block", kind: "exact_domain", pattern: val.toLowerCase(), note: asset.note || "Out of scope" };
-}
-
-function toInterceptAllowRules(asset: ParsedBountyAsset): AssetInterceptRuleInput[] {
-  const val = asset.value.trim();
-  if (!val || asset.kind === "mobile") return [];
-  if (asset.kind === "wildcard" || val.startsWith("*.")) {
-    const apex = val.replace(/^\*\./, "").toLowerCase();
-    return [
-      { enabled: true, action: "allow", kind: "fuzzy_domain", pattern: "." + apex, note: asset.note || "In-scope wildcard" },
-      { enabled: true, action: "allow", kind: "exact_domain", pattern: apex, note: asset.note || "In-scope apex" },
-    ];
-  }
-  if (asset.kind === "cidr") {
-    return [{ enabled: true, action: "allow", kind: "cidr", pattern: val, note: asset.note || "In-scope CIDR" }];
-  }
-  if (asset.kind === "ip") {
-    return [{ enabled: true, action: "allow", kind: "exact_ip", pattern: val, note: asset.note || "In-scope IP" }];
-  }
-  if (asset.kind === "url" || val.startsWith("http://") || val.startsWith("https://")) {
-    return [{ enabled: true, action: "allow", kind: "fuzzy_url", pattern: val, note: asset.note || "In-scope URL" }];
-  }
-  return [{ enabled: true, action: "allow", kind: "exact_domain", pattern: val.toLowerCase(), note: asset.note || "In-scope domain" }];
-}
-
-function toTaskScopePair(asset: ParsedBountyAsset): { kind: string; value: string; reason: string } | null {
-  const val = asset.value.trim();
-  if (!val) return null;
-  const note = asset.note || "In-scope bounty asset";
-  if (asset.kind === "wildcard" || val.startsWith("*.")) {
-    return { kind: "root_domain", value: val.replace(/^\*\./, ""), reason: note };
-  }
-  if (asset.kind === "ip" || asset.kind === "cidr") {
-    return { kind: asset.kind, value: val, reason: note };
-  }
-  if (asset.kind === "mobile") {
-    return { kind: "keyword", value: val, reason: note };
-  }
-  let host = val;
-  if (val.startsWith("http://") || val.startsWith("https://")) {
-    try {
-      host = new URL(val).hostname;
-    } catch {
-      return null;
-    }
-  }
-  const parts = host.split(".").filter(Boolean);
-  if (parts.length <= 2) {
-    return { kind: "root_domain", value: host, reason: note };
-  }
-  return { kind: "subdomain", value: host, reason: note };
-}
 
 export function BountyWizardSheet({
   onCreated,
@@ -155,7 +85,9 @@ export function BountyWizardSheet({
   // Execution options
   const [timeoutSeconds, setTimeoutSeconds] = React.useState<number>(24 * 3600);
   const [enforceAllowlist, setEnforceAllowlist] = React.useState(true);
-  const [targetGate, setTargetGate] = React.useState(false);
+  // Brief-created tasks default the network target gate ON (I-1); the server
+  // pre-seeds in-scope hosts so this does not cause a per-host approval storm.
+  const [targetGate, setTargetGate] = React.useState(true);
   const [startPaused, setStartPaused] = React.useState(false);
   const [companies, setCompanies] = React.useState<Company[]>([]);
   const [linkedCompanyIds, setLinkedCompanyIds] = React.useState<number[]>([]);
@@ -260,45 +192,31 @@ export function BountyWizardSheet({
         ? description.trim()
         : `${descPrefix} ${description.trim() || programName.trim()}${bountyRange ? ` · Rewards: ${bountyRange}` : ""}${programURL ? ` (${programURL})` : ""}`;
 
-      const blockRules = outOfScope
-        .map(toInterceptBlockRule)
-        .filter((r): r is AssetInterceptRuleInput => r !== null);
-      const allowRules = enforceAllowlist ? inScope.flatMap(toInterceptAllowRules) : [];
-      const interceptRules = [...blockRules, ...allowRules];
-
-      const created = await api.createTask({
-        name: programName.trim(),
-        categoryId: bountyCat.id,
-        description: finalDesc,
-        goal: goal.trim(),
-        companyIds: linkedCompanyIds,
-        timeoutSeconds,
-        targetGate,
-        interceptRules,
-        credentials: credentials
-          .map((c) => ({ domain: c.domain.trim(), username: c.username.trim(), password: c.password, note: c.note ?? "" }))
-          .filter((c) => c.domain !== "" && c.username !== ""),
-      });
-
-      // Add in-scope assets & policy constraints in parallel (best-effort per item so partial warnings never lose the task).
-      const scopeCalls = inScope
-        .map(toTaskScopePair)
-        .filter((s): s is { kind: string; value: string; reason: string } => s !== null)
-        .map((s) => api.addTaskScope(created.id, s.kind, s.value, s.reason).catch(() => null));
-      const denyCalls = denyConstraints
-        .map((c) => c.trim())
-        .filter(Boolean)
-        .map((c) => api.addConstraint(created.id, c, "deny").catch(() => null));
-      const allowCalls = allowConstraints
-        .map((c) => c.trim())
-        .filter(Boolean)
-        .map((c) => api.addConstraint(created.id, c, "allow").catch(() => null));
-
-      await Promise.all([...scopeCalls, ...denyCalls, ...allowCalls]);
-
-      if (startPaused) {
-        await api.controlTask(created.id, "pause").catch(() => null);
-      }
+      // The server performs the security-critical scope mapping in one call:
+      // out-of-scope → host/CIDR block rules (not string-fragile URL rules),
+      // in-scope → allow rules + task_scope + target-gate exemption pre-seeding,
+      // and defaults the target gate ON for this brief-created task. See
+      // server/bounty_task.go.
+      const created = (
+        await api.createTaskFromBounty({
+          name: programName.trim(),
+          categoryId: bountyCat.id,
+          description: finalDesc,
+          goal: goal.trim(),
+          inScope,
+          outOfScope,
+          denyConstraints,
+          allowConstraints,
+          companyIds: linkedCompanyIds,
+          timeoutSeconds,
+          enforceAllowlist,
+          targetGate,
+          paused: startPaused,
+          credentials: credentials
+            .map((c) => ({ domain: c.domain.trim(), username: c.username.trim(), password: c.password, note: c.note ?? "" }))
+            .filter((c) => c.domain !== "" && c.username !== ""),
+        })
+      ).task;
 
       toast.success(
         startPaused

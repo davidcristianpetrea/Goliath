@@ -337,6 +337,49 @@ export const api = {
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
       credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
     }),
+  // Create a task from an operator-reviewed bounty brief. The server performs the
+  // security-critical scope mapping (host/CIDR out-of-scope block rules, in-scope
+  // exemption pre-seeding, default-on target gate) — see server/bounty_task.go.
+  createTaskFromBounty: (input: {
+    name?: string;
+    categoryId?: number | null;
+    description: string;
+    goal: string;
+    inScope: ParsedBountyAsset[];
+    outOfScope: ParsedBountyAsset[];
+    denyConstraints?: string[];
+    allowConstraints?: string[];
+    credentials?: TaskCredentialInput[];
+    companyIds?: number[];
+    llmProfileIds?: number[];
+    timeoutSeconds?: number;
+    enforceAllowlist?: boolean;
+    targetGate?: boolean; // omitted = default ON for brief-created tasks
+    paused?: boolean;
+  }) =>
+    post<{
+      task: Task;
+      target_gate: boolean;
+      block_rules: number;
+      in_scope_exemptions: number;
+      exemption_warning?: string;
+    }>("/bounties/create-task", {
+      name: input.name ?? "",
+      category_id: input.categoryId ?? null,
+      description: input.description,
+      goal: input.goal,
+      in_scope: input.inScope,
+      out_of_scope: input.outOfScope,
+      deny_constraints: input.denyConstraints ?? [],
+      allow_constraints: input.allowConstraints ?? [],
+      credentials: input.credentials ?? [],
+      company_ids: input.companyIds ?? [],
+      llm_profile_ids: input.llmProfileIds ?? [],
+      timeout_seconds: input.timeoutSeconds ?? 0,
+      ...(input.enforceAllowlist !== undefined ? { enforce_allowlist: input.enforceAllowlist } : {}),
+      ...(input.targetGate !== undefined ? { target_gate: input.targetGate } : {}),
+      paused: input.paused ?? false,
+    }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
   updateTask: (id: string, input: { name?: string; pinned?: boolean }) => patch<Task>(`/tasks/${id}`, input),
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),

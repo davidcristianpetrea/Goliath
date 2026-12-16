@@ -39,8 +39,11 @@ type targetStore interface {
 	// ActivePins returns the active pins that may cover (host, port) in scope,
 	// the pin on the exact port first.
 	ActivePins(scope db.TargetScopeRef, host string, port int) ([]*db.TargetPin, error)
-	// Exemptions returns the stored exemption list and its digest.
+	// Exemptions returns the GLOBAL stored exemption list and its digest.
 	Exemptions() ([]db.TargetExemption, string, error)
+	// TaskExemptions returns the exemptions stored for scope's task only (SH-1),
+	// nil for a conversation scope or a scope without a task.
+	TaskExemptions(scope db.TargetScopeRef) ([]db.TargetExemption, error)
 	// LogDecision records an outcome no human took.
 	LogDecision(db.TargetDecision) error
 }
@@ -69,6 +72,13 @@ func (s dbTargetStore) Exemptions() ([]db.TargetExemption, string, error) {
 		raw = "[]"
 	}
 	return list, digestInput([]byte(raw)), err
+}
+
+func (s dbTargetStore) TaskExemptions(scope db.TargetScopeRef) ([]db.TargetExemption, error) {
+	if scope.TaskID == 0 {
+		return nil, nil
+	}
+	return s.d.TaskTargetExemptions(scope.TaskID)
 }
 
 func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
@@ -158,7 +168,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the asset rules could not be read: "+err.Error())
 	}
-	ex, err := i.loadExemptions()
+	ex, err := i.loadExemptions(c.ref)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
 	}

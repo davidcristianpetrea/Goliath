@@ -1182,6 +1182,26 @@ CREATE TABLE IF NOT EXISTS target_gate_exemption_log (
     digest      TEXT NOT NULL DEFAULT ''
 );
 
+-- Per-task target-gate exemptions. Unlike target_gate_exempt_hosts (the single
+-- GLOBAL settings row), a row here exempts (host, port) only for its own task:
+-- the gate consults it under COALESCE(task_id,0) just like target_pins, so an
+-- in-scope host auto-seeded for one program never exempts the same host in
+-- another gated task (SH-1). origin distinguishes system (auto pre-seed from a
+-- bounty brief's in-scope assets) from a manual per-task entry. The FK cascades,
+-- so a task's seeds are torn down when the task row is deleted; rows are bounded
+-- by one task's in-scope list, so the set cannot grow unbounded.
+CREATE TABLE IF NOT EXISTS task_target_exempt_hosts (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    host       TEXT NOT NULL,                 -- exact normalised name or IP literal
+    port       INTEGER NOT NULL,              -- 1..65535
+    origin     TEXT NOT NULL DEFAULT 'system',-- system (auto pre-seed) | manual
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_target_exempt ON task_target_exempt_hosts (task_id, host, port);
+CREATE INDEX IF NOT EXISTS idx_task_target_exempt_task ON task_target_exempt_hosts (task_id);
+
 -- =====================================================================
 -- L. Finding persistence
 -- =====================================================================
