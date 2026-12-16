@@ -1,0 +1,119 @@
+# Subsystem deep-dive: the finding pipeline
+
+> Code-grounded with `file:line`. Covers how a candidate becomes a persisted,
+> scope-checked, deduped, verified finding, and how evidence (captured traffic) is
+> bound to it. The false-positive guard, dedup judge and verification gate are
+> detailed in `triage-pipeline.md`; this doc is the end-to-end flow and the
+> finding/report/retest data path.
+
+## Actors and files
+
+| Concern | File(s) |
+|---------|---------|
+| Tool entry (`report_finding`, `update_finding_report`, `bind_finding_traffic`) | `agent/finding_workflow.go`, `agent/tools.go` |
+| Scope gate on registration | `agent/finding_gate.go` |
+| Deterministic dedup fingerprint | `agent/finding_fingerprint.go` |
+| LLM dedup judge | `agent/triage.go`, `agent/triage_llm.go` |
+| FP guard | `agent/fp_guard.go` |
+| Recording & persistence | `agent/finding_recorder.go`, `db/findings.go`, `db/finding_verification.go` |
+| Verification state | `db/finding_verification.go` |
+| Evidence/traffic binding | `traffic/evidence.go`, `db/finding_traffic.go`, `db/finding_traffic_archive.go`, `archivestore/` |
+| Retests | `agent/retester.go`, `db/schema.sql:1220` (`finding_retests`) |
+
+## The flow
+
+1. **Agent calls `report_finding`.** The worker/report agent supplies name,
+   `vulnclass`, severity, summary, evidence, and ideally `asset_ids` and traffic
+   references (`db.RecordFindingInput`). Entry logic lives in
+   `agent/finding_workflow.go` (tool schema and guidance notes, e.g.
+   `finding_workflow.go:171-173`, `:259-260`).
+
+2. **Scope gate (fail-closed).** `checkFindingScopeGate` (`finding_gate.go:16`)
+   rejects a finding whose asset/host hits a block rule or falls outside the task's
+   allow scope. Read errors reject rather than silently allow (see
+   `scope-enforcement.md` §2).
+
+3. **Deterministic FP guard.** `AssessFalsePositiveRisk` (`fp_guard.go:44`) scores
+   the candidate; score ≥ 45 downgrades the verification status to `unverified`.
+
+4. **Dedup.** Two layers: a deterministic fingerprint (`finding_fingerprint.go`)
+   and the advisory decision-model/chat judge (`triage.go`). A confident duplicate
+   suppresses registration and returns the existing `finding_id` so the agent can
+   extend it with `update_finding_report` (which addresses the exploration **node
+   id**, not the findings-table id — the two are tracked together deliberately,
+   `triage.go:88-93`, `:397-401`).
+
+5. **Persist.** The finding is written to `findings` (`db/findings.go`,
+   `db/schema.sql:1188`) and anchored to an exploration node
+   (`findings.node_id`). The write transaction (`RecordFindingTx`) holds the task
+   row lock and is allowed **one blind INSERT** — it does not read notification
+   channels or evaluate user filter rules, so a misconfigured webhook can never
+   abort the finding write (`db/schema.sql:1515-1527`, the notification blast-radius
+   note).
+
+6. **Verification.** `SetFindingVerification` (`finding_verification.go:30`) records
+   `verification_status` + `poe_level`. Reaching `verified` requires POE ≥ L3 **and**
+   verbatim-matched `evidence_quotes` against bound proof traffic
+   (`finding_workflow.go:260`).
+
+7. **Evidence binding.** Captured request/response snapshots from the recording
+   proxy are bound to the finding (`traffic/evidence.go`, `db/finding_traffic.go`);
+   oversized bodies are archived out-of-row and referenced (`archivestore/`,
+   `db/finding_traffic_archive.go`). A finding without bound traffic stays recorded
+   and visible but cannot close a goal via `prove_goal` until verified traffic
+   matching its asset host is bound (`finding_workflow.go:171`). Non-HTTP goals
+   close via an observed `tool_output` fact instead.
+
+8. **Goal completion.** `prove_goal` marks a goal met; the last met goal completes
+   the task. `goal_met` is deliberately **unbound by default** because it bypasses
+   per-goal proof (existing `docs/ARCHITECTURE.md` §3, step 8).
+
+## Dispositions vs verification state (two separate axes)
+
+- **`findings.status`** — human disposition: `pending / in_progress / confirmed /
+  resolved / fixed / false_positive / ignored / duplicate / risk_accepted`
+  (`db/schema.sql:1203-1205`). No DB `CHECK`; validated by a server-side whitelist.
+- **`findings.verification_status`** — machine-checked: `verified / unverified /
+  blocked / not_assessed / false_positive` (`finding_verification.go:11`).
+
+Keeping them apart means a human can mark a finding `confirmed` while the machine
+state records *how* it was proven, and dismissed findings are excluded from the
+dedup pool by status without perturbing verification.
+
+## Retests
+
+Manual retests are **independent sessions** (`finding_retests`,
+`db/schema.sql:1220`) with their own `conversation_id`, status
+(`pending/running/completed/failed/stopped`) and `verdict`
+(`reproduced/fixed/inconclusive`). The retest verdict is stored **separately** from
+the original finding's disposition — a retest never silently rewrites history. The
+retester role lives in `agent/retester.go`. This mirrors the "re-test every fix"
+capability that commercial agents advertise (see `docs/research/LANDSCAPE.md`).
+
+## Reporting
+
+`report/` renders findings to Markdown, CSV and JSON. `findings.report` holds a
+detailed Markdown report, kept out of list APIs to avoid payload bloat
+(`db/schema.sql:1215-1217`). **Goliath never auto-submits to a bug-bounty platform**
+— the pipeline ends at a persisted, reportable finding; external submission is a
+human action and out of scope for the agent (confirmed by the absence of any
+HackerOne submission client in the tree).
+
+## Latent risks (for IMPROVEMENTS.md)
+
+- **R-FIND-1 — Evidence binding depends on proxy discipline.** If the agent
+  bypasses the recording proxy (despite prompt prohibitions,
+  `worker.go:312`), the finding cannot be L3-verified. There is no hard network
+  enforcement that *all* tool traffic is proxied for non-gated tasks — it is
+  prompt-enforced. The target-gate dial path proves this *can* be enforced
+  deterministically; extending mandatory-proxy enforcement to the common path
+  would make verification robust against a disobedient or injected model.
+- **R-FIND-2 — `findings.status`/`verification_status` have no DB CHECK.** By
+  design (to allow additive values without migrations), but it means a bug in the
+  server whitelist is the only guard against an invalid status. Worth a
+  belt-and-suspenders validation test in CI over the known value sets.
+- **R-FIND-3 — Goal closes on last met goal; `goal_met` unbound.** The unbound
+  `goal_met` escape hatch is powerful and, if ever exposed to injected data, could
+  prematurely complete a task. The prompt forbids data-driven `goal_met`
+  (`untrusted_prompt.go:34`), but there is no deterministic binding; consider a
+  configurable requirement that `goal_met` carries at least one verified finding.

@@ -39,6 +39,15 @@ import (
 // замер: калибровка stage3_calibrate.py 2026-11-22 — recall 1.00 при FP 0.47 на 75
 // жёстких негативах; на истинных дублях в живом прогоне 0.30-0.79. при превышении
 // порога: находка не регистрируется, вызывающий получает finding_id.
+//
+// English (caption; Russian original above kept verbatim as provenance):
+// Confidence threshold above which a "duplicate" answer suppresses registration.
+// A variable, not a constant: confidence falls as the question widens, and a single
+// fixed 0.5 does not serve both ends. Lowering it is not dangerous — the result of
+// suppression tells the agent to re-register the finding if it is in fact distinct.
+// Measurement: calibration stage3_calibrate.py 2026-11-22 — recall 1.00 at FP 0.47 on
+// 75 hard negatives; on true duplicates in a live run 0.30-0.79. When the threshold is
+// exceeded: the finding is not registered and the caller receives a finding_id.
 const defaultTriageMinConfidence = 0.5
 
 // triageDupMinConfidenceBits holds the threshold as float64 bits. It is written by the
@@ -69,17 +78,37 @@ const (
 	// замер: ширина вопроса на реальном дубле, stage3_width.py 2026-11-22 — уверенность
 	// 0.81-0.91 до 11 кандидатов, 0.64 на 19, 0.56 на 29; латентность 0.44->1.29 с.
 	// при превышении: лишние кандидаты отбрасываются по релевантности.
+	//
+	// English (caption; Russian original above kept verbatim as provenance):
+	// Cap on candidates in the question; selection is by relevance, not "the newest N" —
+	// on a wide graph the correct match drops out of the newest-by-age set (triageRelevant).
+	// Measurement: question width on a real duplicate, stage3_width.py 2026-11-22 —
+	// confidence 0.81-0.91 up to 11 candidates, 0.64 at 19, 0.56 at 29; latency
+	// 0.44->1.29 s. When exceeded: surplus candidates are dropped by relevance.
 	triageMaxExisting = 10
 	// Обрезка ОДНОЙ сводки; обрезка по записи, а не по состоянию целиком — иначе
 	// режется посреди строки и criteria остаётся с id, строки которого в состоянии нет.
 	// замер: распределение длин сводок в графе 2026-11-22 — p50 189, p90 334, max 564
 	// (53 находки), то есть 400 сохраняет 90% сводок целиком. при превышении: сводка
 	// обрезается с «…», запись остаётся опознаваемой.
+	//
+	// English (caption; Russian original above kept verbatim as provenance):
+	// Truncation of a SINGLE summary; truncate per record, not the whole state —
+	// otherwise it cuts mid-line and criteria is left with an id whose row is not in
+	// the state. Measurement: distribution of summary lengths in the graph 2026-11-22 —
+	// p50 189, p90 334, max 564 (53 findings), i.e. 400 keeps 90% of summaries whole.
+	// When exceeded: the summary is truncated with "…" and the record stays identifiable.
 	triageMaxSummaryChars = 400
 	// Страховка на собранное состояние при потолке 10 записей.
 	// запас посчитан: 10*(400+60) + кандидат 480 ≈ 5.1 КБ против 6000, то есть 1.17x;
 	// при поштучной обрезке срабатывает только на патологических сводках.
 	// при превышении: состояние режется по границе записи.
+	//
+	// English (caption; Russian original above kept verbatim as provenance):
+	// A safety margin on the assembled state at a cap of 10 records.
+	// Margin computed: 10*(400+60) + candidate 480 ≈ 5.1 KB against 6000, i.e. 1.17x;
+	// with per-record truncation it only triggers on pathological summaries.
+	// When exceeded: the state is cut at a record boundary.
 	triageMaxStateChars = 6000
 )
 
@@ -128,7 +157,16 @@ type SystemOneClient struct {
 // при превышении: ошибка -> fail open, находка регистрируется как раньше.
 // Экспортирован, чтобы сервер, собирающий клиенту guarded-транспорт, брал тот же
 // бюджет, а не заводил второй таймаут с другим числом.
-const TriageHTTPTimeout = 20 * time.Second // замер: 0.26-3.96 с наблюдаемо; запас 5x
+//
+// English (caption; Russian original above kept verbatim as provenance):
+// Request timeout to the decider. Measurement: latency 0.26-0.57 s at width up to 11
+// and 1.29 s at 29 (stage3_width.py 2026-11-22), 3.83-3.96 s on the 27B variant
+// (stage 0, 2026-11-21); the pool has conc=2 and no queue, so being busy adds waiting.
+// Margin ~5x over the worst measurement. When exceeded: error -> fail open, the finding
+// is registered as before. Exported so the server assembling the client's guarded
+// transport takes the same budget rather than introducing a second timeout with a
+// different number.
+const TriageHTTPTimeout = 20 * time.Second // замер: 0.26-3.96 с наблюдаемо; запас 5x (EN: measurement: 0.26-3.96 s observed; margin 5x)
 
 func (c *SystemOneClient) http() *http.Client {
 	if c.HTTP != nil {
@@ -176,6 +214,12 @@ func (c *SystemOneClient) Duplicate(ctx context.Context, cand TriageCandidate, e
 	// 1 MiB: ответ decider — это JSON вероятностей, замеренный 0.3-2 КБ (живые прогоны),
 	// то есть запас ~500x; потолок страхует от чатоподобного эндпоинта вместо decision.
 	// при превышении: тело читается частично, JSON может не распарситься -> fail open.
+	//
+	// English (caption; Russian original above kept verbatim as provenance):
+	// 1 MiB: the decider's response is a JSON of probabilities, measured at 0.3-2 KB
+	// (live runs), i.e. ~500x margin; the cap guards against a chat-like endpoint in
+	// place of a decision one. When exceeded: the body is read partially, the JSON may
+	// fail to parse -> fail open.
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return DuplicateAnswer{}, err

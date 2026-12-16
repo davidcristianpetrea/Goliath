@@ -15,6 +15,20 @@ const (
 	VerificationFalsePositive = "false_positive"
 )
 
+// CountVerifiedFindings returns how many findings on the given task have
+// verification_status = "verified". taskID <= 0 returns 0 (no task context).
+// Used by the opt-in goal_met verified-finding gate (IMPROVEMENTS.md I-10).
+func (s *ExplorationStore) CountVerifiedFindings(taskID int64) (int, error) {
+	if taskID <= 0 {
+		return 0, nil
+	}
+	var n int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM findings WHERE task_id=$1 AND verification_status=$2`,
+		taskID, VerificationVerified).Scan(&n)
+	return n, err
+}
+
 // ValidVerificationStatus reports whether s is a known verification state.
 func ValidVerificationStatus(s string) bool {
 	switch s {

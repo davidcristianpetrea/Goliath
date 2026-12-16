@@ -177,8 +177,25 @@ type TaskCreateOptions struct {
 	// chain instead of the single active head. nil = off (default), preserving
 	// the ordered-failover semantics.
 	LLMRotate *bool
-	// TargetGate opts the task into the approval gate for asset targets; nil = off.
+	// TargetGate opts the task into the approval gate for asset targets; nil
+	// leaves the default (off, unless FromBounty flips it on — see resolveTargetGate).
 	TargetGate *bool
+	// FromBounty marks a task created from a parsed bounty brief. Such a task
+	// defaults the network target gate ON (I-1 / R-BOUNTY-2): its out-of-scope
+	// list is then enforced at connection time, not only at finding time. An
+	// explicit TargetGate value (the operator opting out or in) still wins. This
+	// changes no default for manual or non-brief task creation.
+	FromBounty bool
+}
+
+// resolveTargetGate decides the stored tasks.target_gate value. An explicit
+// operator choice (opt-out or opt-in) always wins; absent one, a brief-created
+// task defaults the gate on and every other task defaults it off.
+func resolveTargetGate(opt *bool, fromBounty bool) bool {
+	if opt != nil {
+		return *opt
+	}
+	return fromBounty
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -258,7 +275,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		rotate = *opts.LLMRotate
 	}
 	t.LLMRotate = rotate
-	t.TargetGate = opts.TargetGate != nil && *opts.TargetGate
+	t.TargetGate = resolveTargetGate(opts.TargetGate, opts.FromBounty)
 	if err := tx.QueryRow(`
 INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate)
 VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12)
