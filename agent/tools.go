@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/metrics"
 	acperm "github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -1668,6 +1669,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 				Summary:   input.Summary,
 				Evidence:  input.Evidence,
 			}); fp.Downgrade {
+				metrics.FPGuard("suppress")
 				res := map[string]any{
 					"evidence_status": "fp_guard_suppressed",
 					"reasons":         fp.Reasons,
@@ -1692,6 +1694,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if a.ForceRegister {
 			slog.Info("[triage] override: force_register set, registering without duplicate check", "candidate", a.Name)
 		} else if dup, ok := t.fingerprintDuplicate(input); ok {
+			metrics.DedupSuppressed("fingerprint")
 			res := map[string]any{
 				"duplicate_of_finding_id":      dup.FindingID,
 				"duplicate_of_finding_node_id": dup.NodeID,
@@ -1706,6 +1709,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			raw, _ := json.Marshal(res)
 			return actool.Text(fmt.Sprintf("finding matched existing finding_id %d (node %d, fingerprint %s) — not registered again\n%s", dup.FindingID, dup.NodeID, dup.Fingerprint, raw)), nil
 		} else if ans, ok := t.triageDuplicate(ctx, input); ok && triageDuplicateHit(ans) {
+			metrics.DedupSuppressed("triage")
 			res := map[string]any{
 				"duplicate_of_finding_id":      ans.DuplicateOf,
 				"duplicate_of_finding_node_id": ans.DuplicateOfNode,

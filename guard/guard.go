@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/metrics"
 	"github.com/Autumn-27/norma/hook"
 )
 
@@ -82,6 +83,11 @@ func (g *Guard) setGate(ic *intercept.Interceptor) {
 func (g *Guard) Hooks() *hook.Registry { return g.reg }
 
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
+	// Tool-phase span. The span name is the fixed string "agent.tool"; the tool
+	// name is NOT attached as an attribute (custom tool names could carry target
+	// identifiers, and would explode cardinality). No-op unless OTLP is configured.
+	ctx, span := metrics.StartSpan(ctx, "agent.tool")
+	defer span.End()
 	cmd := toolAuditCommand(ev)
 	res := g.applyIntercept(ctx, ev, cmd)
 	if g.targetOnly {
@@ -207,6 +213,8 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 		ask = &dec
 	}
 	if len(unpinned) > 0 {
+		// A new target needs operator approval — count it (no target names).
+		metrics.TargetGateDecision("approval")
 		res, merged := g.requestTargets(ctx, scope, ev, unpinned, ask)
 		if res.Code != "" {
 			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
@@ -360,6 +368,15 @@ func (g *Guard) block(tool, reason, cmd string) hook.Result {
 }
 
 func (g *Guard) record(tool, action, reason, cmd string) {
+	// Mirror the gate decision into Prometheus with a bounded label only — never
+	// the tool name, command, reason, or any target (those can carry host/URL
+	// identifiers). "block" is reported as a "deny" decision.
+	switch action {
+	case "allow":
+		metrics.TargetGateDecision("allow")
+	case "block":
+		metrics.TargetGateDecision("deny")
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.audit = append(g.audit, AuditEntry{TS: time.Now().Unix(), Tool: tool, Action: action, Reason: reason, Command: cmd})

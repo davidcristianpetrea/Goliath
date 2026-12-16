@@ -32,6 +32,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/metrics"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -1111,6 +1112,13 @@ func (s *Server) Handler() http.Handler {
 	api := cors(s.requireAuth(mux))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
+	// Prometheus scrape endpoint. Served outside the JWT-gated /api tree because
+	// scrapers do not carry a session token. It is safe to expose: by the metrics
+	// cardinality/privacy contract it never emits target names, request content,
+	// or secrets (only bounded counters/gauges + Go/process stats). Operators who
+	// want it private should restrict it at the network layer (bind address /
+	// firewall / reverse-proxy auth).
+	root.Handle("GET /metrics", metrics.Handler())
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Document-only headers; the shared ones come from securityHeaders.
