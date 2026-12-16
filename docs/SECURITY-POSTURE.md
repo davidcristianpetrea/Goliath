@@ -152,8 +152,8 @@ false positive it misses is not blocked.
 | Upstream concern | Goliath control | Residual gap (tracked) |
 | :--- | :--- | :--- |
 | Untrusted data drives the agent | Nonce boundary + data-cannot-act prompt rule | Prompt-enforced, not deterministic; `goal_met` gate opt-in only (I-10) |
-| Out-of-scope network contact | `PinnedDialer` pin-at-dial + asset gate | Target gate off by default from briefs (I-1) |
-| "Never touch that host" evasion | Host/domain/CIDR block rules | URL rules string-fragile (I-3) |
+| Out-of-scope network contact | `PinnedDialer` pin-at-dial + asset gate; target gate now defaults ON for brief-created tasks with in-scope hosts pre-seeded as task-scoped exemptions (I-1, F2) | In-scope wildcards, CIDRs and non-standard ports still fall to human approval (by design) |
+| "Never touch that host" evasion | Host/domain/CIDR block rules derived from brief out-of-scope assets (I-3); block rules win over exemptions/pins | Hand-entered URL block rules remain string-fragile unless entered as host rules |
 | Evidence capture bypass | Proxy routing + L3 verification gate | Prompt-enforced on common path (I-2) |
 | RCE-by-target | Boundary + unprivileged confined executor | Containment, not a sandbox; residual symlink-by-path reads |
 | Low-signal findings | 14-rule FP guard + advisory triage + no auto-submit | No CI regression eval; triage fail-open (I-4) |
