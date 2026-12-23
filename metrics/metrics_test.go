@@ -45,6 +45,19 @@ func TestTargetGateDecisionBounded(t *testing.T) {
 	}
 }
 
+func TestInjectionDetectionBounded(t *testing.T) {
+	before := testutil.ToFloat64(injectionDetections.WithLabelValues("scope_change"))
+	InjectionDetection("scope_change")
+	if got := testutil.ToFloat64(injectionDetections.WithLabelValues("scope_change")); got != before+1 {
+		t.Fatalf("scope_change not incremented: got %v want %v", got, before+1)
+	}
+	b2 := testutil.ToFloat64(injectionDetections.WithLabelValues("other"))
+	InjectionDetection("evil.host.example.com") // unknown class must fold to "other"
+	if got := testutil.ToFloat64(injectionDetections.WithLabelValues("other")); got != b2+1 {
+		t.Fatalf("unknown class not folded to 'other': got %v want %v", got, b2+1)
+	}
+}
+
 func TestSimpleCounters(t *testing.T) {
 	b1 := testutil.ToFloat64(egressRequests)
 	EgressRequest()

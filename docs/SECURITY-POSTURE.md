@@ -50,6 +50,15 @@ enforced — a sufficiently strong injection or a disobedient model could still 
 on data. The nonce boundary raises the bar but is not a hard sandbox. The opt-in
 `goal_met` verified-finding gate (I-10, default off) closes one specific premature
 /injected-completion path when enabled, but does not generalize to all tool calls.
+A **deterministic runtime injection detector** (I-16, `injection` package) now
+scans every untrusted span behind the boundary for a curated signature set
+(scope/goal-change imperatives, boundary-nonce spoofing, forbidden scope/goal
+tool names). It is defence-in-depth, not a sandbox: it is *advisory* (it records a
+signal in the activity trace and a metric) and *evidence-gating* (a flagged task's
+finding is downgraded from `verified` to `blocked`/needs-human-review), fail-open
+so a miss never breaks the task — it raises the cost of a successful injection and
+guarantees a visible signal, but does not by itself prevent a determined model
+from acting on data.
 
 ## 2. Pin-at-dial network egress (preventing out-of-scope contact)
 

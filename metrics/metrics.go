@@ -93,6 +93,15 @@ var (
 		Name:      "loop_stalls_total",
 		Help:      "Idle-turn loop stalls (model emitted thinking only) that triggered a rerun nudge.",
 	})
+
+	// class is one of the injection.Class values: scope_change, nonce_spoof,
+	// forbidden_tool, else "other" (bounded). Counts deterministic runtime
+	// prompt-injection detections over untrusted spans (I-16). No target names.
+	injectionDetections = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "injection_detections_total",
+		Help:      "Runtime prompt-injection signatures detected in untrusted spans, by signature class.",
+	}, []string{"class"})
 )
 
 func init() {
@@ -107,7 +116,16 @@ func init() {
 		dedupSuppressions,
 		egressRequests,
 		loopStalls,
+		injectionDetections,
 	)
+}
+
+// knownInjectionClasses bounds the injection-detection class label to the fixed
+// signature-class set, so an unexpected value can never grow the series.
+var knownInjectionClasses = map[string]struct{}{
+	"scope_change":   {},
+	"nonce_spoof":    {},
+	"forbidden_tool": {},
 }
 
 // Handler returns the HTTP handler that serves the Prometheus exposition at
@@ -202,3 +220,13 @@ func EgressRequest() { egressRequests.Inc() }
 
 // LoopStall counts one idle-turn stall that triggered a rerun nudge.
 func LoopStall() { loopStalls.Inc() }
+
+// InjectionDetection counts one runtime prompt-injection detection over an
+// untrusted span. class should be an injection.Class value; any unknown value is
+// folded to "other" so the label set stays bounded.
+func InjectionDetection(class string) {
+	if _, ok := knownInjectionClasses[class]; !ok {
+		class = "other"
+	}
+	injectionDetections.WithLabelValues(class).Inc()
+}
