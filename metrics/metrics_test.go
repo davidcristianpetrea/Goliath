@@ -45,6 +45,35 @@ func TestTargetGateDecisionBounded(t *testing.T) {
 	}
 }
 
+func TestInjectionDetectionBounded(t *testing.T) {
+	before := testutil.ToFloat64(injectionDetections.WithLabelValues("scope_change"))
+	InjectionDetection("scope_change")
+	if got := testutil.ToFloat64(injectionDetections.WithLabelValues("scope_change")); got != before+1 {
+		t.Fatalf("scope_change not incremented: got %v want %v", got, before+1)
+	}
+	b2 := testutil.ToFloat64(injectionDetections.WithLabelValues("other"))
+	InjectionDetection("evil.host.example.com") // unknown class must fold to "other"
+	if got := testutil.ToFloat64(injectionDetections.WithLabelValues("other")); got != b2+1 {
+		t.Fatalf("unknown class not folded to 'other': got %v want %v", got, b2+1)
+	}
+}
+
+func TestAuthzDiffBounded(t *testing.T) {
+	before := testutil.ToFloat64(authzDiffTotal.WithLabelValues("other"))
+	AuthzDiff("corroborates")
+	AuthzDiff("likely_false_positive")
+	AuthzDiff("inconclusive")
+	AuthzDiff("blocked")
+	AuthzDiff("error")
+	AuthzDiff("evil.host.example.com") // an unexpected value must fold to "other"
+	if got := testutil.ToFloat64(authzDiffTotal.WithLabelValues("other")); got != before+1 {
+		t.Fatalf("unexpected authz-diff result not folded to 'other': got %v want %v", got, before+1)
+	}
+	if got := testutil.ToFloat64(authzDiffTotal.WithLabelValues("corroborates")); got < 1 {
+		t.Fatalf("corroborates result not counted: got %v", got)
+	}
+}
+
 func TestSimpleCounters(t *testing.T) {
 	b1 := testutil.ToFloat64(egressRequests)
 	EgressRequest()

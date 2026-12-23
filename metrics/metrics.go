@@ -93,6 +93,24 @@ var (
 		Name:      "loop_stalls_total",
 		Help:      "Idle-turn loop stalls (model emitted thinking only) that triggered a rerun nudge.",
 	})
+
+	// class is one of the injection.Class values: scope_change, nonce_spoof,
+	// forbidden_tool, else "other" (bounded). Counts deterministic runtime
+	// prompt-injection detections over untrusted spans (I-16). No target names.
+	injectionDetections = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "injection_detections_total",
+		Help:      "Runtime prompt-injection signatures detected in untrusted spans, by signature class.",
+	}, []string{"class"})
+
+	// result is one of: corroborates, likely_false_positive, inconclusive,
+	// blocked, error (bounded). Counts authorization-diff verifications (I-18) by
+	// outcome. No finding ids, identity labels, hosts or credentials.
+	authzDiffTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "authz_diff_total",
+		Help:      "Authorization-diff (IDOR/BAC) verifications, by result. No target/identity/credential labels.",
+	}, []string{"result"})
 )
 
 func init() {
@@ -107,7 +125,17 @@ func init() {
 		dedupSuppressions,
 		egressRequests,
 		loopStalls,
+		injectionDetections,
+		authzDiffTotal,
 	)
+}
+
+// knownInjectionClasses bounds the injection-detection class label to the fixed
+// signature-class set, so an unexpected value can never grow the series.
+var knownInjectionClasses = map[string]struct{}{
+	"scope_change":   {},
+	"nonce_spoof":    {},
+	"forbidden_tool": {},
 }
 
 // Handler returns the HTTP handler that serves the Prometheus exposition at
@@ -202,3 +230,26 @@ func EgressRequest() { egressRequests.Inc() }
 
 // LoopStall counts one idle-turn stall that triggered a rerun nudge.
 func LoopStall() { loopStalls.Inc() }
+
+// InjectionDetection counts one runtime prompt-injection detection over an
+// untrusted span. class should be an injection.Class value; any unknown value is
+// folded to "other" so the label set stays bounded.
+func InjectionDetection(class string) {
+	if _, ok := knownInjectionClasses[class]; !ok {
+		class = "other"
+	}
+	injectionDetections.WithLabelValues(class).Inc()
+}
+
+// AuthzDiff counts one authorization-diff verification (I-18) by its result.
+// result must be one of "corroborates", "likely_false_positive",
+// "inconclusive", "blocked" or "error"; any other value folds to "other". It
+// takes no finding id, identity label, host or credential by design.
+func AuthzDiff(result string) {
+	switch result {
+	case "corroborates", "likely_false_positive", "inconclusive", "blocked", "error":
+	default:
+		result = "other"
+	}
+	authzDiffTotal.WithLabelValues(result).Inc()
+}

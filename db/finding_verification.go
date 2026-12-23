@@ -1,8 +1,24 @@
 package db
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 )
+
+// FindingVerification reads the machine-checked verification state of a finding:
+// its verification_status, poe_level and verification_note. Used by the
+// authorization-diff primitive (I-18) to append corroboration while preserving
+// the existing status (it never upgrades a finding to verified on its own).
+func (d *DB) FindingVerification(findingID int64) (status string, poe int, note string, err error) {
+	err = d.QueryRow(
+		`SELECT COALESCE(verification_status,'unverified'), COALESCE(poe_level,0), COALESCE(verification_note,'') FROM findings WHERE id=$1`,
+		findingID).Scan(&status, &poe, &note)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, "", ErrFindingNotFound
+	}
+	return status, poe, note, err
+}
 
 // Machine-checked verification state of a finding (S1). Kept apart from
 // findings.status, which is the human disposition. Values are validated here

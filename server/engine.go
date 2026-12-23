@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/injection"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/metrics"
 	"github.com/Autumn-27/norma/harness"
@@ -723,6 +724,7 @@ func (e *Engine) Broadcaster() *Broadcaster { return e.bc }
 // emitActivity persists one captured step AND fans it out to live subscribers,
 // from a single point so storage and the SSE stream never diverge.
 func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
+	e.scanUntrustedActivity(t, r)
 	id, err := e.appendActivity(t, r)
 	if err != nil {
 		// NO LONGER SILENT: dropping a record breaks command↔result pairing in the
@@ -773,6 +775,68 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 	e.bc.Publish(t.ID, r)
 	e.touch(t.ID)
 	return r
+}
+
+// scanUntrustedActivity runs the deterministic prompt-injection detector (I-16)
+// over an untrusted span as a defence-in-depth layer behind the nonce boundary.
+// Only tool_result records carry target-controlled output, so only those are
+// scanned. It is fail-open but never fail-silent: a detection ALWAYS leaves a
+// visible signal (a metric increment, an advisory activity-trace record, and a
+// task taint that the finding gate consults), while any internal fault logs a
+// warning and lets the task continue — a scanner problem must never break a task.
+func (e *Engine) scanUntrustedActivity(t *Task, r db.Activity) {
+	if t == nil || r.Kind != "tool_result" || r.Detail == "" {
+		return
+	}
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("[injection] task %s scanner panic recovered (fail-open, task continues): %v", t.ID, rec)
+		}
+	}()
+	signals := injection.Scan(r.Detail)
+	if len(signals) == 0 {
+		return
+	}
+	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	injection.MarkTainted(taskID)
+
+	classes := make([]string, 0, len(signals))
+	rules := make([]string, 0, len(signals))
+	seen := map[injection.Class]struct{}{}
+	for _, s := range signals {
+		metrics.InjectionDetection(string(s.Class))
+		if _, ok := seen[s.Class]; !ok {
+			seen[s.Class] = struct{}{}
+			classes = append(classes, string(s.Class))
+		}
+		rules = append(rules, string(s.Class)+":"+s.Rule+" ("+s.Excerpt+")")
+	}
+
+	// Record an advisory signal in the SAME activity trace every other agent event
+	// uses. Fail-open: if this write cannot be stored the metric + the log line
+	// above/below are still a visible signal, so detection is never silent.
+	adv := db.Activity{
+		NodeID:    r.NodeID,
+		Worker:    r.Worker,
+		Kind:      "injection_signal",
+		Tool:      r.Tool,
+		ToolUseID: r.ToolUseID,
+		MainSeg:   r.MainSeg,
+		Summary:   "prompt-injection signature(s) in untrusted output: " + strings.Join(classes, ", "),
+		Detail:    "Deterministic injection detector (I-16) flagged untrusted tool output as a possible prompt injection. This is advisory; the agent must still treat tool output as data. Signals:\n- " + strings.Join(rules, "\n- "),
+	}
+	log.Printf("[injection] task %s flagged untrusted %s output: classes=%s", t.ID, r.Tool, strings.Join(classes, ","))
+	if id, err := e.appendActivity(t, adv); err != nil {
+		log.Printf("[injection] task %s could not store advisory signal (metric + log still emitted): %v", t.ID, err)
+	} else {
+		adv.ID = id
+		if adv.CreatedAt.IsZero() {
+			adv.CreatedAt = time.Now()
+		}
+		if e.bc != nil {
+			e.bc.Publish(t.ID, adv)
+		}
+	}
 }
 
 // appendActivity persists one activity row, retrying briefly on write failure.

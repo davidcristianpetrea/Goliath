@@ -126,6 +126,15 @@ func callMatchesArgv(rule []string, argv []callWord, depth int) bool {
 
 	case prog == "parallel":
 		return parallelMatchesArgv(rule, rest, depth)
+
+	case prog == "alias":
+		return aliasMatchesArgv(rule, rest, depth)
+
+	case prog == "trap":
+		return trapMatchesArgv(rule, rest, depth)
+
+	case prog == "watch":
+		return watchMatchesArgv(rule, rest, depth)
 	}
 
 	for _, next := range stripOneWrapperCandidates(prog, rest) {
@@ -167,8 +176,9 @@ func argvMatchesRulePrefix(rule []string, argv []callWord) bool {
 
 // callWordOf converts a Bash AST word into a callWord. Words containing any
 // expansion (parameter, command/process substitution, arithmetic, glob, brace
-// expansion, tilde, ANSI-C/locale quoting) become opaque (Literal: false)
-// rather than failing the whole call.
+// expansion, tilde, locale quoting) become opaque (Literal: false) rather than
+// failing the whole call. ANSI-C quoting ($'...') is decoded to its literal
+// bytes so an obfuscated program name cannot slip past token matching.
 func callWordOf(w *syntax.Word) callWord {
 	if w == nil || len(w.Parts) == 0 {
 		return callWord{}
@@ -191,7 +201,12 @@ func callWordOf(w *syntax.Word) callWord {
 			sb.WriteString(s)
 		case *syntax.SglQuoted:
 			if p.Dollar {
-				literal = false
+				dec, ok := decodeANSIC(p.Value)
+				if !ok {
+					literal = false
+					continue
+				}
+				sb.WriteString(dec)
 				continue
 			}
 			sb.WriteString(p.Value)
@@ -809,6 +824,215 @@ func parallelMatchesArgv(rule []string, args []callWord, depth int) bool {
 		}
 	}
 	return false
+}
+
+// aliasMatchesArgv resolves alias definitions (alias name='<cmd>') to their
+// expansion and matches it as a Bash line, so an alias whose body is a denied
+// command is caught at definition time. Bare name lookups (alias name, with no
+// '=') define nothing and are skipped, as is the -p print flag. A definition
+// whose body is not literal text (an expansion in the value) is left alone,
+// mirroring the other payload decoders' can't-decode path.
+func aliasMatchesArgv(rule []string, args []callWord, depth int) bool {
+	if depth >= argvMaxNestedPayloads {
+		return false
+	}
+	for _, a := range args {
+		if !a.Literal {
+			continue
+		}
+		tok := a.Value
+		if tok == "--" {
+			continue
+		}
+		if strings.HasPrefix(tok, "-") {
+			continue // options (e.g. -p) or lone '-'; not a definition
+		}
+		eq := strings.IndexByte(tok, '=')
+		if eq <= 0 {
+			continue // a bare name lookup defines nothing
+		}
+		body := tok[eq+1:]
+		if body == "" {
+			continue
+		}
+		if bashCommandMatchesArgv(rule, body, depth+1) {
+			return true
+		}
+	}
+	return false
+}
+
+// trapMatchesArgv resolves a trap handler (trap '<cmd>' SIGSPEC...) to the
+// command that runs on the signal and matches it as a Bash line. The list and
+// print modes (-l / -p) install no handler and are skipped, as are the reset
+// ("-") and ignore ("") handlers. A handler that is not literal text is left
+// alone, mirroring the other decoders' can't-decode path.
+func trapMatchesArgv(rule []string, args []callWord, depth int) bool {
+	if depth >= argvMaxNestedPayloads {
+		return false
+	}
+	i := 0
+	for i < len(args) && args[i].Literal {
+		tok := args[i].Value
+		if tok == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(tok, "-") || tok == "-" {
+			break
+		}
+		// trap's only options are -l (list) and -p (print); neither runs a
+		// handler, so stop without a match.
+		return false
+	}
+	if i >= len(args) || !args[i].Literal {
+		return false
+	}
+	handler := args[i].Value
+	if handler == "" || handler == "-" {
+		return false
+	}
+	return bashCommandMatchesArgv(rule, handler, depth+1)
+}
+
+// watchMatchesArgv resolves the command watch runs repeatedly. watch joins its
+// non-option arguments and executes them (via "sh -c" by default, or directly
+// with --exec), so each option-stripped candidate is matched both directly and,
+// when every word is literal, as a re-parsed Bash line. The re-parse catches
+// the single-string form watch 'nmap -p 80 x', which the direct path cannot.
+func watchMatchesArgv(rule []string, args []callWord, depth int) bool {
+	for _, cand := range stripOneWrapperCandidates("watch", args) {
+		if callMatchesArgv(rule, cand, depth) {
+			return true
+		}
+		if depth < argvMaxNestedPayloads {
+			if joined, ok := joinLiteralWords(cand); ok {
+				if bashCommandMatchesArgv(rule, joined, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// joinLiteralWords joins words with single spaces when every word is literal,
+// reconstructing the single command string a wrapper like watch hands to the
+// shell. ok is false if any word carries an unresolved expansion.
+func joinLiteralWords(words []callWord) (string, bool) {
+	if len(words) == 0 {
+		return "", false
+	}
+	parts := make([]string, len(words))
+	for i, w := range words {
+		if !w.Literal {
+			return "", false
+		}
+		parts[i] = w.Value
+	}
+	return strings.Join(parts, " "), true
+}
+
+// decodeANSIC decodes the body of ANSI-C $'...' quoting into its literal bytes.
+// Every escape Bash recognises is deterministic, so decoding never has to guess:
+// an unrecognised escape keeps the backslash and the following byte, exactly as
+// Bash does. ok is false only for a lone trailing backslash, which the parser
+// does not actually produce for a well-formed $'...' word.
+func decodeANSIC(s string) (string, bool) {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c != '\\' {
+			sb.WriteByte(c)
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", false
+		}
+		i++
+		switch e := s[i]; e {
+		case 'a':
+			sb.WriteByte(0x07)
+		case 'b':
+			sb.WriteByte(0x08)
+		case 'e', 'E':
+			sb.WriteByte(0x1b)
+		case 'f':
+			sb.WriteByte(0x0c)
+		case 'n':
+			sb.WriteByte('\n')
+		case 'r':
+			sb.WriteByte('\r')
+		case 't':
+			sb.WriteByte('\t')
+		case 'v':
+			sb.WriteByte(0x0b)
+		case '\\', '\'', '"', '?':
+			sb.WriteByte(e)
+		case 'x':
+			if n, consumed := readHexRun(s[i+1:], 2); consumed > 0 {
+				sb.WriteByte(byte(n))
+				i += consumed
+			} else {
+				sb.WriteByte('x')
+			}
+		case 'u':
+			if n, consumed := readHexRun(s[i+1:], 4); consumed > 0 {
+				sb.WriteRune(rune(n))
+				i += consumed
+			} else {
+				sb.WriteByte('u')
+			}
+		case 'U':
+			if n, consumed := readHexRun(s[i+1:], 8); consumed > 0 {
+				sb.WriteRune(rune(n))
+				i += consumed
+			} else {
+				sb.WriteByte('U')
+			}
+		case 'c':
+			if i+1 < len(s) {
+				i++
+				sb.WriteByte(s[i] & 0x1f)
+			} else {
+				sb.WriteByte('c')
+			}
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			n := int(e - '0')
+			for cnt := 1; cnt < 3 && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '7'; cnt++ {
+				i++
+				n = n*8 + int(s[i]-'0')
+			}
+			sb.WriteByte(byte(n))
+		default:
+			// Unknown escape: Bash keeps the backslash and the character.
+			sb.WriteByte('\\')
+			sb.WriteByte(e)
+		}
+	}
+	return sb.String(), true
+}
+
+// readHexRun reads up to max hexadecimal digits from the start of s, returning
+// the parsed value and the number of digits consumed (0 if none).
+func readHexRun(s string, max int) (value int, consumed int) {
+	for consumed < len(s) && consumed < max {
+		var d int
+		switch c := s[consumed]; {
+		case c >= '0' && c <= '9':
+			d = int(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = int(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = int(c-'A') + 10
+		default:
+			return value, consumed
+		}
+		value = value*16 + d
+		consumed++
+	}
+	return value, consumed
 }
 
 // wrapperSpec describes the leading-option layout for a known wrapper program.

@@ -17,6 +17,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/evidence"
+	"github.com/Autumn-27/artex/injection"
 	"github.com/Autumn-27/artex/metrics"
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
@@ -265,6 +266,16 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 					return db.VerificationUnverified, fmt.Sprintf("Triage LLM FP check (%.0f%%): %s", res.Confidence*100, reason)
 				}
 			}
+		}
+	}
+	// Defence-in-depth (I-16): a finding that passed every verification rule is
+	// still downgraded to blocked/needs-human-review when the deterministic
+	// injection detector flagged this task's untrusted input, because an injected
+	// span may have fed the finding. Over-blocking fails toward human review,
+	// which is the safe side; the detector's curated signature set bounds the FPs.
+	if s.m != nil && s.m.pg != nil {
+		if f, err := s.m.pg.GetFinding(findingID); err == nil && f != nil && f.TaskID != nil && injection.Tainted(*f.TaskID) {
+			return db.VerificationBlocked, "prompt-injection signature detected in this task's untrusted input (I-16); needs human review before this finding can be trusted"
 		}
 	}
 	return db.VerificationVerified, ""
