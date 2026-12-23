@@ -123,6 +123,16 @@ first-class verification primitive for it.
   `verification_status` to `verified` on its own — the gate's other conditions
   (§6) still decide. A passive metric `goliath_authz_diff_total{result=…}`
   (`metrics/`, I-6) counts outcomes with no target/identity/credential labels.
+- **Invoking it.** The primitive is callable from the **vulnerability-retest
+  agent** as the `diff_identity` tool (`server/finding_authzdiff.go`), alongside
+  `get_finding_retest_context` / `record_finding_retest_result`. Start a retest
+  from the finding details, then have the agent call `diff_identity` with
+  `identity_a` and `identity_b` set to **task-credential ids** (from
+  `list_task_credentials`; one may be `"anonymous"`) and an optional `binding_id`
+  for which captured exchange to replay. The finding is taken from the retest
+  session, not from an argument; the replay runs under the session's target scope
+  (unpinned targets are refused — pin first, then re-run). The tool auto-seeds and
+  binds to the retest agent on startup, so no migration is needed.
 
 ## Reporting
 

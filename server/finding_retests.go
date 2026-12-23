@@ -186,6 +186,10 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				}
 				return jsonResult(map[string]any{"saved": true, "verdict": a.Verdict})
 			}),
+		// I-18: authorization-diff corroboration for access-control / IDOR findings.
+		// Derives the finding from the same server-owned retest context; appends a
+		// redacted corroboration note and never upgrades the verification status.
+		s.toolDiffIdentity(),
 	}
 }
 
