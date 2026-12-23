@@ -37,6 +37,9 @@ var noTargetTools = toolSet(
 	"list_task_worker_traces", "search_task_worker_traces", "get_task_node_detail",
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
+	// authz-diff: the replay target comes from the finding's captured request and
+	// is gated by authzdiff's own TargetGate; the input names no target itself.
+	"diff_identity",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
 	// the operator runs the command, not the platform
 	"ask_operator",
