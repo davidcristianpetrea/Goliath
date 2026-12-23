@@ -90,6 +90,40 @@ the original finding's disposition — a retest never silently rewrites history.
 retester role lives in `agent/retester.go`. This mirrors the "re-test every fix"
 capability that commercial agents advertise (see `docs/research/LANDSCAPE.md`).
 
+## Authorization-diff verification (I-18)
+
+Most classes are proven by a single captured exchange at POE ≥ L3. The
+access-control class (IDOR / broken object-level authorization) is different: its
+proof is intrinsically a **comparison**, not a single capture. The `authzdiff/`
+package (`authzdiff/verify.go`, `analyze.go`, `redact.go`, `adapters.go`) adds a
+first-class verification primitive for it.
+
+- **Input.** A captured request (from a finding's bound traffic) plus **two
+  operator-provided identities** — two auth tokens / cookie sets, or
+  authenticated-vs-anonymous. Identities reuse the existing operator/credential
+  path (the sealed `task_credentials` vault, `db/task_credentials.go`); the
+  primitive adds **no** secret store and **never persists** secondary credentials.
+- **Replay.** Each identity's request is replayed **through the recording proxy**
+  (`traffic.Replay`, `ProxyReplayer`) — the same capture path the retester uses —
+  and only after the **target gate** approves the URL (`TargetGate` →
+  `intercept.CheckTargets`). An out-of-scope, blocked or unpinned target is
+  refused and never dialed.
+- **Compare.** `Analyze` computes the authorization delta — status code, response
+  length, and the decisive differing JSON body fields. A genuine privilege delta
+  → `corroborates`; both identities receiving the same protected resource →
+  `likely_false_positive` (non-corroborating); nothing to compare (a blocked
+  replay, or both identities denied) → `inconclusive`.
+- **Artifact & gate.** The result is a redacted **L3 artifact** bound to the
+  finding, carrying **no** secondary credentials (identity secrets appear only as
+  header names and are scrubbed from every field diff and trace, even if a target
+  echoes a token back in a response body). It feeds the verification gate as
+  **corroboration** by appending a redacted one-line signal to the finding's
+  `verification_note` (`VerificationNoteSink`), reusing existing storage with no
+  new table. It **never auto-submits** and **never** upgrades
+  `verification_status` to `verified` on its own — the gate's other conditions
+  (§6) still decide. A passive metric `goliath_authz_diff_total{result=…}`
+  (`metrics/`, I-6) counts outcomes with no target/identity/credential labels.
+
 ## Reporting
 
 `report/` renders findings to Markdown, CSV and JSON. `findings.report` holds a

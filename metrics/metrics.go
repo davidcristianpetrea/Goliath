@@ -102,6 +102,15 @@ var (
 		Name:      "injection_detections_total",
 		Help:      "Runtime prompt-injection signatures detected in untrusted spans, by signature class.",
 	}, []string{"class"})
+
+	// result is one of: corroborates, likely_false_positive, inconclusive,
+	// blocked, error (bounded). Counts authorization-diff verifications (I-18) by
+	// outcome. No finding ids, identity labels, hosts or credentials.
+	authzDiffTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "authz_diff_total",
+		Help:      "Authorization-diff (IDOR/BAC) verifications, by result. No target/identity/credential labels.",
+	}, []string{"result"})
 )
 
 func init() {
@@ -117,6 +126,7 @@ func init() {
 		egressRequests,
 		loopStalls,
 		injectionDetections,
+		authzDiffTotal,
 	)
 }
 
@@ -229,4 +239,17 @@ func InjectionDetection(class string) {
 		class = "other"
 	}
 	injectionDetections.WithLabelValues(class).Inc()
+}
+
+// AuthzDiff counts one authorization-diff verification (I-18) by its result.
+// result must be one of "corroborates", "likely_false_positive",
+// "inconclusive", "blocked" or "error"; any other value folds to "other". It
+// takes no finding id, identity label, host or credential by design.
+func AuthzDiff(result string) {
+	switch result {
+	case "corroborates", "likely_false_positive", "inconclusive", "blocked", "error":
+	default:
+		result = "other"
+	}
+	authzDiffTotal.WithLabelValues(result).Inc()
 }
