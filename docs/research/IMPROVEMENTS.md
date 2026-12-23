@@ -1,5 +1,10 @@
 # IMPROVEMENTS.md — prioritized improvement roadmap for Goliath
 
+> **Refresh (2026-12-23):** a dated research refresh with a new backlog (**I-16+**),
+> a BaaRai/ARTEX fork delta, and a comparable-projects update lives in
+> [`RESEARCH-2026-12.md`](RESEARCH-2026-12.md). Several items below (I-1, I-3, I-4, I-5,
+> I-6, I-8, I-10, I-11, I-12, I-15) are now DONE; the items here are otherwise unchanged.
+
 > A decision-ready backlog. Each item: **problem → why it matters → proposed change
 > → effort → risk**. Ranked by value/effort (P0 = do first). Effort is rough:
 > S ≈ ≤1 day, M ≈ ≤1 week, L ≈ multi-week. Items fold in the latent risks found
