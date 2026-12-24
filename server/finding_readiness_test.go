@@ -271,7 +271,7 @@ func TestReadiness_RecognisedNonMatchingDenyPasses(t *testing.T) {
 func TestReadiness_MixedDenyUninterpretablePlusRecognisedWarns(t *testing.T) {
 	in := baseInput() // clean IDOR finding, matches neither
 	in.denyConstraints = []string{
-		"Do NOT report missing security headers without demonstrated exploitability", // recognised, no hit
+		"Do NOT report missing security headers without demonstrated exploitability",     // recognised, no hit
 		"The acme loyalty points subsystem is explicitly carved out of this engagement.", // uninterpretable
 	}
 	r := evaluateFindingReadiness(in)
