@@ -533,8 +533,8 @@ FROM target_gate_exemption_log ORDER BY id DESC LIMIT $1`, limit)
 // approval. Gated by a settings flag like the rule seeds: the list is owned by
 // the operator afterwards, and an entry they remove stays removed.
 func (d *DB) seedTargetGateExemptions() error {
-	if v, _, _ := d.GetSetting("target_gate_exempt_seed_v1"); v == "done" {
-		return nil
+	if done, err := d.seedDone("target_gate_exempt_seed_v1"); done || err != nil {
+		return err
 	}
 	raw, err := json.Marshal([]TargetExemption{
 		{Host: "pypi.org", Port: 443, Note: "[built-in] Python package index"},

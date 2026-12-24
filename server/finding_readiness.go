@@ -2,7 +2,6 @@ package server
 
 import (
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -506,8 +505,6 @@ func containsAny(haystack string, needles ...string) bool {
 
 // --- HTTP handler + DB wiring -------------------------------------------------
 
-var reReadinessURL = regexp.MustCompile(`https?://[^\s<>"'\)\]]+`)
-
 // findingReadiness serves GET /api/exploration/findings/{id}/readiness.
 func (s *Server) findingReadiness(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -606,19 +603,21 @@ func (s *Server) fillReadinessScope(in *readinessInput, taskID int64, f *db.DBFi
 		}
 	}
 
-	hosts, urls := readinessHostsFromText(f.Name + " " + f.Summary + " " + f.Evidence)
-	if len(hosts) == 0 {
+	// Shared extractor: an IP-literal host in a finding URL reaches IP/CIDR rules
+	// instead of being evaluated as a domain name (M-7).
+	domains, ips, urls := db.CandidatesFromText(f.Name + " " + f.Summary + " " + f.Evidence)
+	if len(domains) == 0 && len(ips) == 0 {
 		// No assets and no hosts to evaluate: cannot confirm scope.
 		in.scopeRulesPresent = false
 		in.scopeAllowed = true
 		return
 	}
-	if d := db.EvaluateAssetGate(blockRules, nil, hosts, nil, urls); !d.Allowed {
+	if d := db.EvaluateAssetGate(blockRules, nil, domains, ips, urls); !d.Allowed {
 		in.scopeAllowed = false
 		in.scopeReason = d.Reason
 		return
 	}
-	if d := db.EvaluateAssetGate(nil, allowRules, hosts, nil, urls); !d.Allowed {
+	if d := db.EvaluateAssetGate(nil, allowRules, domains, ips, urls); !d.Allowed {
 		in.scopeAllowed = false
 		in.scopeReason = d.Reason
 		return
@@ -649,18 +648,6 @@ func evalAssetScope(assets []*db.Asset, aerr error, blockRules, allowRules []db.
 		}
 	}
 	return true, "", true
-}
-
-func readinessHostsFromText(text string) (hosts, urls []string) {
-	for _, raw := range reReadinessURL.FindAllString(text, -1) {
-		u, err := url.Parse(strings.TrimRight(raw, ".,;)"))
-		if err != nil || u.Hostname() == "" {
-			continue
-		}
-		hosts = append(hosts, strings.ToLower(u.Hostname()))
-		urls = append(urls, u.String())
-	}
-	return hosts, urls
 }
 
 // fillReadinessDedup finds cross-task findings on the same assets and compares

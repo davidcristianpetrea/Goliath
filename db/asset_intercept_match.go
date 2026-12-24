@@ -4,8 +4,42 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+// reTextURL matches http(s) URLs embedded in free text (finding name/summary/
+// evidence). Shared by the finding scope gate and the readiness check.
+var reTextURL = regexp.MustCompile(`https?://[^\s<>"'\)\]]+`)
+
+// CandidatesFromText extracts http(s) URLs from free text and splits each into
+// EvaluateAssetGate candidates, classifying the host exactly as
+// (*Asset).InterceptCandidates does: an IP-literal host goes to ips so IP/CIDR
+// rules see it, any other host goes to domains, and the full URL is returned for
+// url-pattern rules. This is the one shared extractor the finding scope gate and
+// the pre-submission readiness check use for their URL-text fallback, so an IP in
+// a finding URL can no longer slip past IP/CIDR rules by being treated as a
+// domain name.
+func CandidatesFromText(text string) (domains, ips, urls []string) {
+	for _, raw := range reTextURL.FindAllString(text, -1) {
+		u, err := url.Parse(strings.TrimRight(raw, ".,;)"))
+		if err != nil {
+			continue
+		}
+		h := u.Hostname()
+		if h == "" {
+			continue
+		}
+		h = strings.ToLower(h)
+		if net.ParseIP(h) != nil {
+			ips = append(ips, h)
+		} else {
+			domains = append(domains, h)
+		}
+		urls = append(urls, u.String())
+	}
+	return domains, ips, urls
+}
 
 // Matching/enforcement layer for asset interception rules. asset_intercept.go only
 // stores rules; this file matches a target asset's domain/IP/URL candidates against
@@ -76,9 +110,20 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 			}
 		}
 	case "fuzzy_domain":
-		lp := strings.ToLower(p)
+		// Proper domain-suffix match at a label boundary, not a raw substring
+		// (L-1). A pattern ".example.com" (or "example.com") matches the apex and
+		// any subdomain, but no longer accepts a name like "api.example.com.example.org"
+		// or a glued prefix, which merely contain the text as a substring.
+		suffix := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(p), "."))
+		if suffix == "" {
+			return "", false
+		}
 		for _, d := range domains {
-			if d != "" && strings.Contains(strings.ToLower(d), lp) {
+			ld := strings.ToLower(strings.TrimSpace(d))
+			if ld == "" {
+				continue
+			}
+			if ld == suffix || strings.HasSuffix(ld, "."+suffix) {
 				return d, true
 			}
 		}

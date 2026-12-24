@@ -316,11 +316,8 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 	// ONCE — respects a later user toggle-off (guarded by a settings flag). goals(one-shot
 	// decomposer) and pure orchestrators (mainagent/auto) stay off. Runs after the column
 	// exists (schema applied before seed).
-	if v, _, _ := d.GetSetting("interactive_shell_default_v1"); v != "true" {
-		if _, err := d.Exec(`UPDATE agents SET interactive_shell=true WHERE key IN ('planner','worker')`); err != nil {
-			return fmt.Errorf("seed interactive_shell defaults: %w", err)
-		}
-		_ = d.SetSetting("interactive_shell_default_v1", "true")
+	if err := d.seedInteractiveShellDefault(); err != nil {
+		return fmt.Errorf("seed interactive_shell defaults: %w", err)
 	}
 	// Seed the built-in browser (Playwright) MCP once — DISABLED by default (the
 	// user enables it when needed), no proxy by default. The traffic-capture
@@ -370,13 +367,42 @@ ON CONFLICT (name) DO NOTHING`,
 	return nil
 }
 
+// seedInteractiveShellDefault turns interactive_shell on for planner and worker once.
+// Failing to read or to save the flag is an error: either would turn the shell back on
+// after an operator switched it off.
+func (d *DB) seedInteractiveShellDefault() error {
+	const flag = "interactive_shell_default_v1" // stored as "true", unlike the seedDone flags
+	v, _, err := d.GetSetting(flag)
+	if err != nil {
+		return fmt.Errorf("read seed flag %s: %w", flag, err)
+	}
+	if v == "true" {
+		return nil
+	}
+	if _, err := d.Exec(`UPDATE agents SET interactive_shell=true WHERE key IN ('planner','worker')`); err != nil {
+		return err
+	}
+	return d.SetSetting(flag, "true")
+}
+
+// seedDone reports whether the one-time seed behind flag has already run. A failed
+// read is an error, never "not seeded": seeding again would re-add rules the operator
+// removed.
+func (d *DB) seedDone(flag string) (bool, error) {
+	v, _, err := d.GetSetting(flag)
+	if err != nil {
+		return false, fmt.Errorf("read seed flag %s: %w", flag, err)
+	}
+	return v == "done", nil
+}
+
 // seedDefaultAssetInterceptRules inserts the built-in asset blocklist (fuzzy
 // domain matches for government / education sites) once on first startup. Gated
 // by a settings flag so a user's later disable/delete is never resurrected on
 // restart — same policy as the intercept-rule seed.
 func (d *DB) seedDefaultAssetInterceptRules() error {
-	if v, _, _ := d.GetSetting("asset_intercept_default_rules_v1"); v == "done" {
-		return nil
+	if done, err := d.seedDone("asset_intercept_default_rules_v1"); done || err != nil {
+		return err
 	}
 	rules := []struct {
 		kind    string
@@ -437,8 +463,8 @@ ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
 // first startup. The seed is gated by a settings flag so user edits (disable,
 // delete, re-order) are never overwritten on subsequent restarts.
 func (d *DB) seedDefaultInterceptRules() error {
-	if v, _, _ := d.GetSetting("intercept_default_rules_v1"); v == "done" {
-		return nil
+	if done, err := d.seedDone("intercept_default_rules_v1"); done || err != nil {
+		return err
 	}
 	type rule struct {
 		name     string
@@ -632,8 +658,8 @@ ON CONFLICT DO NOTHING`,
 // curl/wget/nc pipe pattern mis-fires on legitimate CTF/pentest reverse-shell and
 // data-transfer pipes); enable it manually when exfil gating is actually wanted.
 func (d *DB) seedDefaultInterceptRulesV2() error {
-	if v, _, _ := d.GetSetting("intercept_default_rules_v2"); v == "done" {
-		return nil
+	if done, err := d.seedDone("intercept_default_rules_v2"); done || err != nil {
+		return err
 	}
 	rules := []struct {
 		name     string
@@ -690,8 +716,8 @@ ON CONFLICT DO NOTHING`,
 const deleteEndpointPathPattern = `(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)`
 
 func (d *DB) seedDefaultInterceptRulesV3() error {
-	if v, _, _ := d.GetSetting("intercept_default_rules_v3"); v == "done" {
-		return nil
+	if done, err := d.seedDone("intercept_default_rules_v3"); done || err != nil {
+		return err
 	}
 	const name = "[built-in] Delete-style endpoint paths"
 	if _, err := d.Exec(`

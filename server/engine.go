@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -250,11 +251,36 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 	return rt
 }
 
+// taskRoutineRestartDelay is the pause before a task loop that panicked is run again.
+var taskRoutineRestartDelay = 5 * time.Second
+
+// runTaskRoutine runs one long-lived task loop. A panic must not stop the server, and
+// it must not silently end the loop either (a task without its planner loop would stay
+// "running" forever), so the loop is started again after a short delay. The LLM runs
+// inside the loops recover on their own (recoverRun) and fail just that run.
 func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
 	go func() {
 		defer rt.wg.Done()
-		fn(rt.ctx)
+		for {
+			var err error
+			func() {
+				defer recoverRun("task routine", &err)
+				fn(rt.ctx)
+			}()
+			if err == nil || sleepCtx(rt.ctx, taskRoutineRestartDelay) {
+				return
+			}
+		}
 	}()
+}
+
+// recoverRun turns a panic into *errp and logs it with its stack. It must be deferred
+// directly.
+func recoverRun(what string, errp *error) {
+	if r := recover(); r != nil {
+		log.Printf("[engine] %s panicked: %v\n%s", what, r, debug.Stack())
+		*errp = fmt.Errorf("%s panicked: %v", what, r)
+	}
 }
 
 // Wait blocks until the task goroutines registered at the moment of the call,
@@ -355,6 +381,10 @@ func (e *Engine) StopTask(taskID string) {
 	if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {
 		injection.ClearTaint(n)
 	}
+	// L-8: the quiet-mode goal fingerprint and the stateful guard's baselines/leases
+	// are per task too.
+	e.goalFP.Delete(taskID)
+	e.statefulGuardForTask().ClearTask(taskID)
 	e.paused.Delete(taskID)
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)
@@ -1128,6 +1158,7 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// path (including a panic or early return inside Plan) without leaking
 		// across loop iterations the way a function-scoped defer would.
 		func() {
+			defer recoverRun("task "+t.ID+" planning round", &err)
 			defer planSpan.End()
 			e.BeginLLMCall(t.ID)
 			defer e.EndLLMCall(t.ID)
@@ -1192,8 +1223,10 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
-		n, err := t.Store.ResetRunningIntents()
-		e.decInflight(t.ID)
+		n, err := func() (int64, error) {
+			defer e.decInflight(t.ID)
+			return t.Store.ResetRunningIntents()
+		}()
 		if err != nil {
 			log.Printf("[engine] task %s expired-claim sweep failed: %v", t.ID, err)
 		} else if n > 0 {
@@ -1207,7 +1240,8 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 // and another worker took the intent over: the run is cancelled with
 // AbortWorkClaimLost so the stale worker stops. Any other store error is logged
 // and retried on the next tick; the claim survives until db.IntentClaimTTL
-// passes without a heartbeat. stop blocks until the heartbeat has ended.
+// passes without a heartbeat. stop blocks until the heartbeat has ended; it may be
+// called more than once.
 func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, label string, intentID int64, token string, cancel context.CancelCauseFunc) (stop func()) {
 	quit, done := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -1231,7 +1265,8 @@ func startClaimHeartbeat(store *db.ExplorationStore, interval time.Duration, lab
 			}
 		}
 	}()
-	return func() { close(quit); <-done }
+	var once sync.Once
+	return func() { once.Do(func() { close(quit) }); <-done }
 }
 
 func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
@@ -1278,8 +1313,10 @@ func (e *Engine) workerLoop(ctx context.Context, t *Task, name string) {
 		if !e.beginTaskOperation(t.ID) {
 			return
 		}
-		claimed := e.runWorkerStep(ctx, t, name, worker)
-		e.decInflight(t.ID)
+		claimed := func() bool {
+			defer e.decInflight(t.ID) // also on a panic, or a settle/delete/shutdown would wait forever
+			return e.runWorkerStep(ctx, t, name, worker)
+		}()
 		if !claimed && sleepCtx(ctx, 800*time.Millisecond) {
 			return
 		}
@@ -1344,6 +1381,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	run := e.registerWork(intent.ID, token, workCancel)
 	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, workCancel)
+	defer stopHeartbeat() // on a panic outside Execute the claim must expire, not be renewed forever
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
 	iid := intent.ID
@@ -1381,7 +1419,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// Closure so the span end and the in-flight-LLM decrement run on every path
 	// (including a panic or early return inside Execute), never leaking a span or
 	// leaving goliath_active_llm_calls permanently incremented.
+	runLabel := fmt.Sprintf("task %s intent #%d run", t.ID, intent.ID)
+	// A panic in Execute becomes err: the intent then settles as blocked through the
+	// normal path below (no model_error retry, reason is cleared).
 	func() {
+		reason = ""
+		defer recoverRun(runLabel, &err)
 		defer execSpan.End()
 		e.BeginLLMCall(t.ID)
 		defer e.EndLLMCall(t.ID)
@@ -1406,6 +1449,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		// Closure so the in-flight-LLM decrement runs even if a retry's Execute
 		// panics or returns early, keeping the gauge balanced.
 		func() {
+			reason = ""
+			defer recoverRun(runLabel, &err)
 			e.BeginLLMCall(t.ID)
 			defer e.EndLLMCall(t.ID)
 			if hasChatMessage {
@@ -1609,6 +1654,8 @@ func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64,
 	release = false // ownership of the admission passes to the goroutine
 	go func() {
 		defer e.decInflight(t.ID)
+		var perr error
+		defer recoverRun(fmt.Sprintf("task %s chat run of intent #%d", t.ID, node.ID), &perr)
 		e.runIntent(ctx, t, "chat", worker, node, token, requestID, agentMessage)
 	}()
 	return nil

@@ -19,8 +19,15 @@ type activityOutboxPayload struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// marshalActivity encodes a for the jsonb payload column. jsonb rejects a NUL
+// escape, and a NUL is one of the reasons the direct insert fails, so the payload is
+// cleaned here: otherwise the fallback queue would lose the same record again.
 func marshalActivity(a Activity) ([]byte, error) {
-	return json.Marshal(activityOutboxPayload{Activity: a, Detail: a.Detail})
+	raw, err := json.Marshal(activityOutboxPayload{Activity: a, Detail: a.Detail})
+	if err != nil {
+		return nil, err
+	}
+	return jsonbClean(raw), nil
 }
 
 func unmarshalActivity(raw []byte) (Activity, error) {
@@ -42,7 +49,7 @@ func (s *ExplorationStore) EnqueueActivity(a Activity, cause string) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(`INSERT INTO activity_outbox (exploration_id, payload, last_error) VALUES ($1, $2::jsonb, $3)`, s.expID, string(raw), cause)
+	_, err = s.db.Exec(`INSERT INTO activity_outbox (exploration_id, payload, last_error) VALUES ($1, $2::jsonb, $3)`, s.expID, string(raw), utf8Clean(cause))
 	return err
 }
 

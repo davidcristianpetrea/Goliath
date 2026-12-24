@@ -125,19 +125,32 @@ var notifyTransport = func() *http.Transport {
 // host; and the credentials of these platforms (DingTalk's access_token, WeCom's
 // key, Telegram's bot token) **are in the URL** — following a cross-host redirect
 // means handing the credentials to the redirect target. Same-host redirects
-// (such as adding a trailing slash) are still allowed.
+// (such as adding a trailing slash) are still allowed, except an https→http
+// downgrade, which would leak the in-URL credentials over plaintext.
 var httpClient = &http.Client{
-	Timeout:   15 * time.Second,
-	Transport: notifyTransport,
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("too many redirects")
+	Timeout:       15 * time.Second,
+	Transport:     notifyTransport,
+	CheckRedirect: notifyCheckRedirect,
+}
+
+// notifyCheckRedirect is the redirect policy for notification delivery: a cap on
+// the chain, no cross-host redirect, and no https→http downgrade.
+func notifyCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("too many redirects")
+	}
+	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+		return fmt.Errorf("refusing cross-host redirect (%s → %s)", via[0].URL.Host, req.URL.Host)
+	}
+	// Refuse an https→http downgrade: the credentials of these platforms are in
+	// the URL, so following a redirect onto plaintext http would leak them even
+	// on the same host.
+	if len(via) > 0 {
+		if prev := via[len(via)-1]; prev.URL.Scheme == "https" && req.URL.Scheme == "http" {
+			return fmt.Errorf("refusing https→http downgrade redirect (%s → %s)", prev.URL.Scheme, req.URL.Scheme)
 		}
-		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-			return fmt.Errorf("refusing cross-host redirect (%s → %s)", via[0].URL.Host, req.URL.Host)
-		}
-		return nil
-	},
+	}
+	return nil
 }
 
 // respBodyLimit caps how much of the response body is read. An abnormal peer may

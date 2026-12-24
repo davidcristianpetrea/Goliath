@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -339,6 +340,17 @@ var errNotShared = errors.New("egress: response not shared")
 // itself, uncached; fn paces its own send (transport.send goes through
 // acquire), so that request is paced like any other.
 func (g *Governor) share(ctx context.Context, host, key string, fn func() (any, time.Duration, error)) (any, error) {
+	// A panic in fn becomes an error of this call: the flight still finishes, so its
+	// waiters get that error instead of blocking until their own timeout.
+	call := func() (v any, ttl time.Duration, err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				slog.Error("[egress] shared call panicked", "host", host, "panic", p, "stack", string(debug.Stack()))
+				v, ttl, err = nil, 0, fmt.Errorf("egress: shared call panicked: %v", p)
+			}
+		}()
+		return fn()
+	}
 	g.mu.Lock()
 	f := g.flights[key]
 	if f != nil && !f.exp.IsZero() && time.Now().After(f.exp) {
@@ -352,7 +364,7 @@ func (g *Governor) share(ctx context.Context, host, key string, fn func() (any, 
 			return nil, ctx.Err()
 		}
 		if errors.Is(f.err, errNotShared) || errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded) {
-			v, _, err := fn()
+			v, _, err := call()
 			return v, err
 		}
 		h := g.host(host)
@@ -369,7 +381,7 @@ func (g *Governor) share(ctx context.Context, host, key string, fn func() (any, 
 		}
 	}
 	g.mu.Unlock()
-	v, ttl, err := fn()
+	v, ttl, err := call()
 	f.val, f.err = v, err
 	g.mu.Lock()
 	if err == nil && ttl > 0 {
@@ -523,7 +535,17 @@ func (t *transport) send(req *http.Request) (*http.Response, error) {
 		if err != nil {
 			return nil, err
 		}
-		resp, err := t.base.RoundTrip(req)
+		resp, err := func() (*http.Response, error) {
+			returned := false
+			defer func() {
+				if !returned {
+					release() // a panic that share recovers must not keep the slots
+				}
+			}()
+			resp, err := t.base.RoundTrip(req)
+			returned = true
+			return resp, err
+		}()
 		if err != nil {
 			release()
 			return nil, err

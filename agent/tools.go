@@ -450,8 +450,7 @@ func buildWriteTool(name, desc string, schema map[string]any, raw bool, run func
 // which the tools table can bind to ANY agent — including ones that never run
 // inside a task (auto/pentest/reporter/custom agents/side questions). Refusing
 // there keeps a mis-bound tool a bad tool call; without the guard it was a nil
-// deref, and tool handlers run on the harness's own goroutine, so the panic is out
-// of reach of every recover() in the server and kills the whole process.
+// deref. guardPanic (assembly.go) now also turns such a panic into a tool error.
 func (t *ToolSet) readExpTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
 	return readTool(name, desc, schema, t.needExploration(name, run))
 }
@@ -1537,8 +1536,13 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 					return actool.Errorf(fmt.Sprintf("prove_goal refused: finding %d cannot close goal %d (%s). The finding remains recorded and visible; bind at least one verified traffic_ref matching the finding's asset via bind_finding_traffic, or for non-HTTP goals prove with an observed tool_output fact. Goal %d stays open.", ev, goal, check.Reason, goal)), nil
 				}
 			}
-			_ = t.ts.Link(ev, db.RelProves, goal)
-			_ = t.ts.SetNodeState(goal, "met")
+			// Report what was stored: the goal is met only once both writes landed.
+			if err := t.ts.Link(ev, db.RelProves, goal); err != nil {
+				return actool.Errorf(fmt.Sprintf("prove_goal failed: the proof link from %d to goal %d could not be saved (%v). Goal %d was not marked met; try again.", ev, goal, err, goal)), nil
+			}
+			if err := t.ts.SetNodeState(goal, "met"); err != nil {
+				return actool.Errorf(fmt.Sprintf("prove_goal failed: goal %d could not be marked met (%v); try again.", goal, err)), nil
+			}
 			// Each time a goal is marked met, check whether [all goals] of this task are
 			// met; if so, automatically judge the task complete (set GoalMet) — no need to
 			// rely on the model explicitly calling goal_met.

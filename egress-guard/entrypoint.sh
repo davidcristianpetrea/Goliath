@@ -76,9 +76,10 @@ remove_bootstrap_deny() {
 }
 
 cleanup_rules() {
-  # Leave any bootstrap deny untouched here: cleanup runs on stop (on_term), where removing it
-  # is correct, and on startup before setup, where re-adding happens in bootstrap_deny.
-  remove_bootstrap_deny
+  # Leave any bootstrap deny in place (M-13): this tears down only the operational
+  # chains. In enforce mode a blanket deny is installed before cleanup runs (both at
+  # startup and on stop) and removed explicitly once real rules are live, so egress
+  # is never unfiltered. Callers that must drop the deny call remove_bootstrap_deny.
   # filter table: detach and delete our chain
   while $IPT -C DOCKER-USER -s "$SUBNET" ! -d "$SUBNET" -j ARTEX-EGRESS 2>/dev/null; do
     $IPT -D DOCKER-USER -s "$SUBNET" ! -d "$SUBNET" -j ARTEX-EGRESS
@@ -179,7 +180,11 @@ write_dnsmasq_conf() {
   log "allowed domain suffixes: $n"
 }
 
-on_term() { log "stopping"; [ -n "${DNSMASQ_PID:-}" ] && kill "$DNSMASQ_PID" 2>/dev/null || true; cleanup_rules; exit 0; }
+# On stop, enforce mode installs the blanket deny BEFORE tearing the operational
+# rules down and leaves it in place, so egress stays filtered from stop until the
+# next start re-applies rules (M-13). bootstrap_deny/cleanup_rules are no-ops for
+# the deny in monitor/off mode.
+on_term() { log "stopping"; [ -n "${DNSMASQ_PID:-}" ] && kill "$DNSMASQ_PID" 2>/dev/null || true; bootstrap_deny; cleanup_rules; exit 0; }
 trap on_term TERM INT
 
 # Setup is fail-closed in enforce: install the blanket deny first, and keep it if anything below
@@ -187,9 +192,14 @@ trap on_term TERM INT
 on_setup_err() { local rc=$?; log "FATAL: setup failed (rc=$rc); fail-closed deny left in place, exiting for restart"; exit "$rc"; }
 trap on_setup_err ERR
 
-cleanup_rules
+# Install the blanket deny BEFORE cleanup_rules (M-13): a prior enforce stop left a
+# deny in place, and cleanup now tears down only the operational chains, so there is
+# no window where the old rules are gone but no deny is present.
 ensure_docker_user
 bootstrap_deny
+cleanup_rules
+# monitor/off: clear any stale bootstrap deny left by a previous enforce run.
+[ "$MODE" = enforce ] || remove_bootstrap_deny
 apply_rules
 write_dnsmasq_conf
 dnsmasq --test -C "$CONF"

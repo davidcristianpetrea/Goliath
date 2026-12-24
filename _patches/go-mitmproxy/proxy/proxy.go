@@ -35,6 +35,11 @@ type Proxy struct {
 	shouldIntercept  func(req *http.Request) bool              // req is received by proxy.server
 	upstreamProxy    func(req *http.Request) (*url.URL, error) // req is received by proxy.server, not client request
 	authProxy        func(res http.ResponseWriter, req *http.Request) (bool, error)
+	// dialContext, when set, replaces the plain net.Dialer used for a DIRECT
+	// upstream dial (no upstream proxy configured). The host-gated SOCKS5/
+	// transparent listeners install the same gated dialer here so a globally
+	// blocked host is refused through the HTTP recording proxy too.
+	dialContext func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // proxy.server req context key
@@ -128,10 +133,19 @@ func (proxy *Proxy) getUpstreamConn(ctx context.Context, req *http.Request) (net
 	address := helper.CanonicalAddr(req.URL)
 	if proxyUrl != nil {
 		conn, err = helper.GetProxyConn(ctx, proxyUrl, address, proxy.Opts.SslInsecure)
+	} else if proxy.dialContext != nil {
+		conn, err = proxy.dialContext(ctx, "tcp", address)
 	} else {
 		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	}
 	return conn, err
+}
+
+// SetDialContext installs a custom dialer for DIRECT upstream connections (used
+// only when no upstream proxy is configured for the request). Passing nil
+// restores the default plain net.Dialer.
+func (proxy *Proxy) SetDialContext(fn func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	proxy.dialContext = fn
 }
 
 func (proxy *Proxy) SetAuthProxy(fn func(res http.ResponseWriter, req *http.Request) (bool, error)) {
