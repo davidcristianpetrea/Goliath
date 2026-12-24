@@ -170,6 +170,14 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string) h
 	// approval, in the target-only guard too; see intercept.MatchPersistence.
 	persist := g.interceptor != nil && intercept.IsPersistenceTool(ev.ToolName)
 	if !rules && !gated && !persist {
+		// The pre-mutation guard runs independently of the tool-disabled /
+		// gate-off early return (L-7): a stateful mutation must still require its
+		// baseline and lease even when this tool has no intercept rules enabled
+		// and the target gate is off. CheckStatefulTool reads the guard and actor
+		// from context, so it needs no WithCall and no-ops when either is absent.
+		if err := intercept.CheckStatefulTool(ctx, ev.ToolName, ev.Input, "", ""); err != nil {
+			return g.block(ev.ToolName, systemBlockMessage(err.Error()), cmd)
+		}
 		return hook.Result{}
 	}
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)

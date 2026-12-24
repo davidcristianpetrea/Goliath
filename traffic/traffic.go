@@ -530,6 +530,16 @@ func (t *Traffic) SetUpstreamProxy(raw string) error {
 	return nil
 }
 
+// SetDialContext installs the host-gated dialer used for DIRECT target dials
+// (when no global egress proxy is configured). The SOCKS5 and transparent
+// listeners already dial through Interceptor.DialSOCKS5; wiring the same dialer
+// here makes a globally blocked host unreachable through the HTTP recording
+// proxy too, instead of only through the opt-in listeners. nil restores the
+// default plain dialer.
+func (t *Traffic) SetDialContext(fn func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	t.proxy.SetDialContext(fn)
+}
+
 // SetRewriteRules publishes a compiled snapshot of the rewrite rules. The swap
 // is atomic; nil clears the rules. A flow already rewritten keeps the snapshot
 // its request saw for its response as well.

@@ -382,11 +382,58 @@ func blockRule(rules []db.AssetInterceptRule, ct *checkedTarget) (db.AssetInterc
 		domains = []string{ct.Host}
 	case TargetCIDR:
 		if p, err := netip.ParsePrefix(ct.Host); err == nil {
+			// Overlap test: a range that CONTAINS a blocked IP, or whose span
+			// OVERLAPS a blocked CIDR, is blocked — not only when the range text
+			// or its network address matches a rule literally (M-8). Without this
+			// a /24 scan containing a single blocked host slipped straight to
+			// human approval with no out-of-scope hint.
+			if rule, hit := blockRuleCIDROverlap(rules, p); hit {
+				return rule, true
+			}
 			ips = []string{ct.Host, p.Addr().String()}
 		}
 	}
 	rule, _, hit := db.MatchAssetInterceptRules(rules, domains, ips, nil)
 	return rule, hit
+}
+
+// blockRuleCIDROverlap returns the first enabled IP/CIDR block rule whose address
+// space intersects the target prefix: an exact_ip rule whose address the prefix
+// contains, or a cidr rule whose range overlaps the prefix. (fuzzy_ip rules stay
+// text-matched by the caller — a substring pattern has no range to intersect.)
+func blockRuleCIDROverlap(rules []db.AssetInterceptRule, target netip.Prefix) (db.AssetInterceptRule, bool) {
+	target = target.Masked()
+	for _, r := range rules {
+		if !r.Enabled {
+			continue
+		}
+		switch r.Kind {
+		case "exact_ip":
+			if a, err := netip.ParseAddr(strings.TrimSpace(r.Pattern)); err == nil && target.Contains(a) {
+				return r, true
+			}
+		case "cidr":
+			if rp, err := netip.ParsePrefix(strings.TrimSpace(r.Pattern)); err == nil && prefixesOverlap(target, rp) {
+				return r, true
+			}
+		}
+	}
+	return db.AssetInterceptRule{}, false
+}
+
+// prefixesOverlap reports whether two IP prefixes share any address. Within one
+// family that holds exactly when the wider prefix contains the narrower one's
+// network address (covering equal, super- and sub-net relations). Different
+// address families never overlap.
+func prefixesOverlap(a, b netip.Prefix) bool {
+	a, b = a.Masked(), b.Masked()
+	if a.Addr().Is4() != b.Addr().Is4() {
+		return false
+	}
+	if a.Bits() <= b.Bits() {
+		return a.Contains(b.Addr())
+	}
+	return b.Contains(a.Addr())
 }
 
 // exemptionHolds reports whether the stored exemption on a target applies. On a

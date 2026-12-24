@@ -1,14 +1,8 @@
 package agent
 
 import (
-	"net/url"
-	"regexp"
-	"strings"
-
 	"github.com/Autumn-27/artex/db"
 )
-
-var reFindingURL = regexp.MustCompile(`https?://[^\s<>"'\)\]]+`)
 
 // findingScopeStore is the subset of *db.AssetStore the scope gate reads. It is an
 // interface only so the fail-closed error paths can be unit-tested without a live
@@ -51,19 +45,37 @@ func evalFindingScopeGate(as findingScopeStore, taskID int64, input db.RecordFin
 		return ""
 	}
 
+	// Always derive candidates from the finding's explicit http(s) URLs in
+	// Name+Summary+Evidence. The shared extractor classifies an IP-literal host as
+	// an IP so IP/CIDR rules see it (M-7); a plain host goes to the domain bucket.
+	textDomains, textIPs, textURLs := db.CandidatesFromText(input.Name + " " + input.Summary + " " + input.Evidence)
+
+	// BLOCK pass on the text URLs runs regardless of agent-supplied AssetIDs (L-2):
+	// an in-scope or non-existent id must not let a blocked host named in the text
+	// slip through. Block rules are absolute; allowRules is passed nil so only the
+	// block stage can fire. (A valid finding that merely references a blocked host
+	// is intentionally dropped: a lost finding is far cheaper than an out-of-scope
+	// submission.)
+	if len(textDomains) > 0 || len(textIPs) > 0 {
+		if d := db.EvaluateAssetGate(blockRules, nil, textDomains, textIPs, textURLs); !d.Allowed {
+			return "finding targets blocked/out-of-scope host: " + d.Reason
+		}
+	}
+
 	// Bound-asset resolution is fail-closed, mirroring the rule-load reads above: a
 	// GetByIDs error must not silently fall through to the URL-text fallback (which
 	// allows a finding with no http(s) URL even while block/allow rules exist). A
 	// transient datastore error thus rejects — recoverable on re-call — rather than
-	// letting a possibly out-of-scope finding register. The URL-text fallback runs
-	// only when AssetIDs is empty (the genuine no-bound-asset case).
+	// letting a possibly out-of-scope finding register.
 	if len(input.AssetIDs) > 0 {
 		assets, err := as.GetByIDs(input.AssetIDs)
 		if err != nil {
 			return "scope gate unavailable: could not resolve finding assets; not registering to avoid an out-of-scope submission"
 		}
 		for _, a := range assets {
-			domains, ips, urls := assetInterceptCandidatesFromAsset(a)
+			// Shared extractor: includes bound domains and classifies the URL host
+			// as IP vs domain, so IP/CIDR rules and bound domains are both honored.
+			domains, ips, urls := a.InterceptCandidates()
 			if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
 				return "finding targets blocked/out-of-scope asset: " + d.Reason
 			}
@@ -71,58 +83,17 @@ func evalFindingScopeGate(as findingScopeStore, taskID int64, input db.RecordFin
 		return ""
 	}
 
-	// Fallback when no AssetIDs were passed: check explicit http(s) URLs in
-	// Name+Summary+Evidence. Evidence is where the PoC/target URL usually lives,
-	// matching the inputs the FP guard already scans.
-	matches := reFindingURL.FindAllString(input.Name+" "+input.Summary+" "+input.Evidence, -1)
-	var hosts, urls []string
-	for _, raw := range matches {
-		u, err := url.Parse(strings.TrimRight(raw, ".,;)"))
-		if err != nil || u.Hostname() == "" {
-			continue
-		}
-		hosts = append(hosts, strings.ToLower(u.Hostname()))
-		urls = append(urls, u.String())
-	}
-	if len(hosts) == 0 {
+	// Fallback when no AssetIDs were passed: the text URLs also decide the allow
+	// pass. Nothing to evaluate → allow (no http(s) URL to gate on).
+	if len(textDomains) == 0 && len(textIPs) == 0 {
 		return ""
-	}
-	// BLOCK pass: block rules are absolute. Any mentioned host that hits a block
-	// rule rejects even when another mentioned host is in scope. (A valid finding
-	// that merely references a blocked host is intentionally dropped here: a lost
-	// finding is far cheaper than an out-of-scope submission. allowRules is passed
-	// nil so only the block stage can fire.)
-	if d := db.EvaluateAssetGate(blockRules, nil, hosts, nil, urls); !d.Allowed {
-		return "finding targets blocked/out-of-scope host: " + d.Reason
 	}
 	// ALLOW pass: no host was blocked; require at least one mentioned host to be
 	// in the allow scope (disjunctive). Inert when no allow rules are configured,
 	// so a finding mentioning an external redirect/SSRF target alongside an
 	// in-scope host is still accepted (the original anti-false-rejection intent).
-	if d := db.EvaluateAssetGate(nil, allowRules, hosts, nil, urls); !d.Allowed {
+	if d := db.EvaluateAssetGate(nil, allowRules, textDomains, textIPs, textURLs); !d.Allowed {
 		return "finding targets blocked/out-of-scope host: " + d.Reason
 	}
 	return ""
-}
-
-func assetInterceptCandidatesFromAsset(a *db.Asset) (domains, ips, urls []string) {
-	if a == nil {
-		return nil, nil, nil
-	}
-	if a.Domain != "" {
-		domains = append(domains, a.Domain)
-	}
-	if a.RootDomain != "" {
-		domains = append(domains, a.RootDomain)
-	}
-	if a.IP != "" {
-		ips = append(ips, a.IP)
-	}
-	if a.URL != "" {
-		urls = append(urls, a.URL)
-		if u, err := url.Parse(a.URL); err == nil && u.Hostname() != "" {
-			domains = append(domains, u.Hostname())
-		}
-	}
-	return domains, ips, urls
 }

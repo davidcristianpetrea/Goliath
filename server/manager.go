@@ -509,6 +509,10 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		}
 		if tr != nil {
 			m.traffic = tr
+			// Dial DIRECT target connections through the same host-gated dialer
+			// the SOCKS5/transparent listeners use, so a globally blocked host is
+			// refused through the HTTP recording proxy too (M-6).
+			tr.SetDialContext(m.interceptor.DialSOCKS5)
 			m.reloadRewriteRules() // in place before the proxy accepts a connection
 			m.reloadTamperHooks()  // opt-in behind ARTEX_TAMPER_HOOKS_ENABLED=1
 			if scfg, ok := traffic.SOCKS5ConfigFromEnv(); ok {

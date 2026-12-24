@@ -90,3 +90,40 @@ func TestFindingScopeGate_URLTextFallbackOnlyWhenNoAssetIDs(t *testing.T) {
 		t.Fatal("expected URL-text fallback to block a blocked host when no AssetIDs present")
 	}
 }
+
+// L-2: the block pass over the finding's text URLs must run even when AssetIDs
+// are supplied and in-scope, so an agent cannot bypass it by attaching a benign
+// (or non-existent) asset id.
+func TestFindingScopeGate_TextBlockPassRunsWithAssetIDs(t *testing.T) {
+	blockRule := db.AssetInterceptRule{ID: 1, Enabled: true, Kind: "exact_domain", Pattern: "blocked.example.com"}
+	store := &fakeScopeStore{
+		block:  []db.AssetInterceptRule{blockRule},
+		assets: []*db.Asset{{ID: 8, Domain: "inscope.example.com"}},
+	}
+	input := db.RecordFindingInput{
+		AssetIDs: []int64{8}, // in-scope asset
+		Name:     "ssrf",
+		Evidence: "pivoted to https://blocked.example.com/admin",
+	}
+	reason := evalFindingScopeGate(store, 1, input)
+	if reason == "" {
+		t.Fatal("expected the text block pass to reject a blocked host even with an in-scope asset_id")
+	}
+	if !strings.Contains(reason, "blocked/out-of-scope host") {
+		t.Fatalf("expected a blocked-host reason, got: %q", reason)
+	}
+}
+
+// M-7: a blocked IP in a finding URL must reach IP/CIDR rules instead of being
+// treated as a domain name (which never matched an IP/CIDR rule).
+func TestFindingScopeGate_IPInURLHitsCIDR(t *testing.T) {
+	cidrRule := db.AssetInterceptRule{ID: 1, Enabled: true, Kind: "cidr", Pattern: "192.0.2.0/24"}
+	store := &fakeScopeStore{block: []db.AssetInterceptRule{cidrRule}}
+	input := db.RecordFindingInput{
+		Name:     "exposed service",
+		Evidence: "reachable at https://192.0.2.9:8443/panel",
+	}
+	if reason := evalFindingScopeGate(store, 1, input); reason == "" {
+		t.Fatal("expected an IP in a finding URL to be blocked by a CIDR rule")
+	}
+}

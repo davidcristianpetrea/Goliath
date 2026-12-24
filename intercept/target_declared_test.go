@@ -58,16 +58,18 @@ func TestExtractDeclaredURLs(t *testing.T) {
 func TestBlockRuleOnDeclaredNameNeedsNoLookup(t *testing.T) {
 	for _, rule := range []db.AssetInterceptRule{
 		{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example.com"},
-		{Enabled: true, Kind: "fuzzy_domain", Pattern: "blocked.example"},
+		// fuzzy_domain is a proper domain-suffix match at a label boundary (L-1):
+		// ".example.com" matches blocked.example.com but not the unrelated ok host.
+		{Enabled: true, Kind: "fuzzy_domain", Pattern: ".example.com"},
 	} {
 		g := newGate(t)
-		g.res.set("ok.example.com", "203.0.113.7")
+		g.res.set("ok.example.org", "203.0.113.7")
 		g.res.set("blocked.example.com", "203.0.113.8")
 		g.store.rules = []db.AssetInterceptRule{rule}
 		for name, v := range map[string]verdict{
 			"WebFetch": g.fetch("https://blocked.example.com/"),
 			// The unblocked name comes first in the call.
-			"two names": g.check("Bash", `{"command":"curl https://ok.example.com/ https://blocked.example.com/"}`),
+			"two names": g.check("Bash", `{"command":"curl https://ok.example.org/ https://blocked.example.com/"}`),
 		} {
 			res := g.blocked(rule.Kind+", "+name, TargetRuleBlocked, v)
 			if res.Host != "blocked.example.com" || !strings.Contains(res.Reason, rule.Pattern) {
