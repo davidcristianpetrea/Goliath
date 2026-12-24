@@ -1,5 +1,10 @@
 # IMPROVEMENTS.md — prioritized improvement roadmap for Goliath
 
+> **Polish refresh (2026-12-24):** a one-day BaaRai/ARTEX fork delta plus a
+> robustness/foolproofing backlog (**PF-1+**, incl. a fail-open finding-gate fix
+> and a `wget`/raw-request mutation-gate gap) lives in
+> [`POLISH-2026-12.md`](POLISH-2026-12.md).
+>
 > **Refresh (2026-12-23):** a dated research refresh with a new backlog (**I-16+**),
 > a BaaRai/ARTEX fork delta, and a comparable-projects update lives in
 > [`RESEARCH-2026-12.md`](RESEARCH-2026-12.md). Several items below (I-1, I-3, I-4, I-5,
