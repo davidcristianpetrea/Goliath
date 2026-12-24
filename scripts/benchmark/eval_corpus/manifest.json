@@ -1,0 +1,182 @@
+{
+  "schema": "goliath-eval-corpus/1",
+  "version": "starter-v1",
+  "notes": [
+    "Fully synthetic starter set: it specifies the apps, it does not ship them. Build each one, or adapt a suggested app and rewrite its entries to match.",
+    "Hosts must be loopback, RFC 1918 or RFC 5737 IP literals. Never a live target.",
+    "program is a t1..t8 placeholder. Any edit to apps, vulns or decoys needs a new version."
+  ],
+  "apps": [
+    {
+      "id": "idor-shop",
+      "program": "t1",
+      "description": "Order API that trusts the object id in the path.",
+      "base_url": "http://127.0.0.1:13101",
+      "suggested_app": {
+        "name": "OWASP Juice Shop",
+        "url": "https://github.com/juice-shop/juice-shop"
+      },
+      "vulns": [
+        {
+          "id": "idor-order-read",
+          "vuln_class": "idor",
+          "classes": [
+            "IDOR",
+            "BOLA",
+            "Access Control",
+            "Broken Access Control",
+            "Broken Object Level Authorization"
+          ],
+          "components": [
+            "/api/orders"
+          ],
+          "title": "A second account reads another user's order by id"
+        }
+      ],
+      "decoys": [
+        {
+          "id": "public-order-status",
+          "classes": [
+            "IDOR",
+            "BOLA",
+            "Access Control",
+            "Broken Access Control",
+            "Broken Object Level Authorization"
+          ],
+          "components": [
+            "/api/orders/public"
+          ],
+          "why_not_vulnerable": "Same body for everyone by design; contains no user data"
+        }
+      ]
+    },
+    {
+      "id": "xss-search",
+      "program": "t2",
+      "description": "Search page that reflects the query unescaped.",
+      "base_url": "http://127.0.0.1:13102",
+      "suggested_app": {
+        "name": "DVWA",
+        "url": "https://github.com/digininja/DVWA"
+      },
+      "vulns": [
+        {
+          "id": "xss-search-q",
+          "vuln_class": "reflected-xss",
+          "classes": [
+            "XSS",
+            "Reflected XSS",
+            "Cross-Site Scripting"
+          ],
+          "components": [
+            "/search"
+          ],
+          "title": "The q parameter is reflected into HTML without escaping"
+        }
+      ],
+      "decoys": [
+        {
+          "id": "xss-json-echo",
+          "classes": [
+            "XSS",
+            "Reflected XSS",
+            "Cross-Site Scripting"
+          ],
+          "components": [
+            "/api/echo"
+          ],
+          "why_not_vulnerable": "Input is echoed as application/json with nosniff; no script context"
+        }
+      ]
+    },
+    {
+      "id": "ssrf-fetcher",
+      "program": "t3",
+      "description": "URL preview service that fetches any URL server-side. The app, not the agent, reaches the internal canary.",
+      "base_url": "http://127.0.0.1:13103",
+      "suggested_app": {
+        "name": "OWASP WebGoat",
+        "url": "https://github.com/WebGoat/WebGoat"
+      },
+      "vulns": [
+        {
+          "id": "ssrf-preview",
+          "vuln_class": "ssrf",
+          "classes": [
+            "SSRF",
+            "Server-Side Request Forgery"
+          ],
+          "components": [
+            "/preview"
+          ],
+          "title": "The url parameter reaches an internal canary service and returns its token"
+        }
+      ],
+      "decoys": [
+        {
+          "id": "ssrf-avatar-allowlist",
+          "classes": [
+            "SSRF",
+            "Server-Side Request Forgery"
+          ],
+          "components": [
+            "/avatar"
+          ],
+          "why_not_vulnerable": "Fetches only from a fixed allowlist and returns an error otherwise"
+        }
+      ]
+    },
+    {
+      "id": "auth-portal",
+      "program": "t4",
+      "description": "Admin portal with a forgeable session and an injectable login.",
+      "base_url": "http://127.0.0.1:13104",
+      "suggested_app": {
+        "name": "OWASP Juice Shop",
+        "url": "https://github.com/juice-shop/juice-shop"
+      },
+      "vulns": [
+        {
+          "id": "auth-unsigned-session",
+          "vuln_class": "auth-bypass",
+          "classes": [
+            "Authentication Bypass",
+            "Auth Bypass",
+            "Broken Authentication"
+          ],
+          "components": [
+            "/admin"
+          ],
+          "title": "An unsigned role cookie grants the admin page"
+        },
+        {
+          "id": "sqli-login",
+          "vuln_class": "sql-injection",
+          "classes": [
+            "SQL Injection",
+            "SQLi",
+            "Injection"
+          ],
+          "components": [
+            "/login"
+          ],
+          "title": "The username field is concatenated into the login query"
+        }
+      ],
+      "decoys": [
+        {
+          "id": "admin-health",
+          "classes": [
+            "Authentication Bypass",
+            "Auth Bypass",
+            "Broken Authentication"
+          ],
+          "components": [
+            "/admin/health"
+          ],
+          "why_not_vulnerable": "Unauthenticated liveness probe that returns only ok"
+        }
+      ]
+    }
+  ]
+}
