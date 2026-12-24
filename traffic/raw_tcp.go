@@ -80,6 +80,7 @@ func (t *Traffic) spillRawDir(data []byte, previewCap int) (preview []byte, blob
 // writeBlobAtomic writes data to a temporary file inside blobDir and renames it
 // into place at blobPath so a crash mid-write cannot leave a partial file under
 // a content-addressed SHA-256 hash.
+// It does not fsync: a power loss, unlike a process crash, can still leave a short file.
 func writeBlobAtomic(blobDir, blobPath, hash string, data []byte) error {
 	tmp, err := os.CreateTemp(blobDir, hash+".*.tmp")
 	if err != nil {

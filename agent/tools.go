@@ -450,8 +450,7 @@ func buildWriteTool(name, desc string, schema map[string]any, raw bool, run func
 // which the tools table can bind to ANY agent — including ones that never run
 // inside a task (auto/pentest/reporter/custom agents/side questions). Refusing
 // there keeps a mis-bound tool a bad tool call; without the guard it was a nil
-// deref, and tool handlers run on the harness's own goroutine, so the panic is out
-// of reach of every recover() in the server and kills the whole process.
+// deref. guardPanic (assembly.go) now also turns such a panic into a tool error.
 func (t *ToolSet) readExpTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
 	return readTool(name, desc, schema, t.needExploration(name, run))
 }

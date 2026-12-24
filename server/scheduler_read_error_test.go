@@ -14,6 +14,7 @@ type fakeSchedStore struct {
 	state      map[string]string
 	failRead   string
 	failEvents bool
+	failWrite  bool
 	since      []int64
 	writes     int
 }
@@ -26,6 +27,9 @@ func (f *fakeSchedStore) GetSchedState(key string) (string, error) {
 }
 
 func (f *fakeSchedStore) SetSchedState(key, value string) error {
+	if f.failWrite {
+		return errors.New("connection reset")
+	}
 	f.writes++
 	f.state[key] = value
 	return nil
@@ -43,8 +47,13 @@ func (f *fakeSchedStore) eventsSince(id int64) ([]db.TaskEvent, error) {
 	return f.events()
 }
 
-func (f *fakeSchedStore) ListEnabledTriggers() ([]*db.AgentTrigger, error)  { return nil, nil }
-func (f *fakeSchedStore) TouchTriggerFire(int64) error                      { return nil }
+func (f *fakeSchedStore) ListEnabledTriggers() ([]*db.AgentTrigger, error) { return nil, nil }
+func (f *fakeSchedStore) TouchTriggerFire(int64) error {
+	if f.failWrite {
+		return errors.New("connection reset")
+	}
+	return nil
+}
 func (f *fakeSchedStore) NewFindingsSince(id int64) ([]db.TaskEvent, error) { return f.eventsSince(id) }
 func (f *fakeSchedStore) NewToolCallsSince(id int64) ([]db.TaskEvent, error) {
 	return f.eventsSince(id)
@@ -79,8 +88,29 @@ func TestSchedulerSkipsTickOnStateReadError(t *testing.T) {
 			if f.writes != 0 || f.state[key] != "garbage" {
 				t.Fatalf("unparsable state was overwritten with %q", f.state[key])
 			}
+			// The state can't be saved: nothing fires, so the retry can't fire twice.
+			f = &fakeSchedStore{state: map[string]string{}, failWrite: true}
+			fire[key](&Scheduler{pg: f})
+			f.failWrite = false
+			sc := &Scheduler{pg: f}
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Error("the next tick did not fire the pending events")
+					}
+				}()
+				fire[key](sc)
+			}()
+			if f.writes != 1 {
+				t.Errorf("state saved %d times, want once and before the fire", f.writes)
+			}
 		})
 	}
+}
+
+func TestIntervalTriggerNotFiredWhenFireTimeNotSaved(t *testing.T) {
+	// A nil server makes a fire panic.
+	(&Scheduler{pg: &fakeSchedStore{failWrite: true}}).fireIntervals([]*db.AgentTrigger{{AgentKey: "x", IntervalSec: 60}})
 }
 
 func TestSchedulerInitDoesNotSeedOnReadError(t *testing.T) {

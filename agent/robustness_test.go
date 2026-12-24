@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"database/sql/driver"
 	"errors"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/sqlfake"
+	"github.com/Autumn-27/norma/llm"
 )
 
 // prove_goal must not tell the agent "marked met" when a write failed.
@@ -69,5 +71,37 @@ func TestInsertAssetsEndpointReadsIP(t *testing.T) {
 		if len(errs) != 1 || !strings.Contains(errs[0].(map[string]any)["error"].(string), "not-an-ip") {
 			t.Errorf("%s was dropped: %v", field, out)
 		}
+	}
+}
+
+type panicHooks struct{}
+
+func (panicHooks) PreToolUse(context.Context, string, []byte) (bool, string, []byte) { panic("pre") }
+func (panicHooks) PostToolUse(context.Context, string, []byte, []byte, bool)         { panic("post") }
+func (panicHooks) Stop(context.Context, []llm.Message) (bool, []string, string) {
+	return true, nil, "stop"
+}
+
+// A panic in a tool hook must not leave the tool goroutine, and the pre-call checks
+// must fail closed.
+func TestGuardHooksRecover(t *testing.T) {
+	if guardHooks(nil) != nil {
+		t.Fatal("no hooks must stay no hooks")
+	}
+	h := guardHooks(panicHooks{})
+	if block, msg, _ := h.PreToolUse(context.Background(), "Bash", nil); !block || msg == "" {
+		t.Fatalf("a panicking pre-tool hook must block the call, got block=%v msg=%q", block, msg)
+	}
+	h.PostToolUse(context.Background(), "Bash", nil, nil, false)
+	if prevent, _, msg := h.Stop(context.Background(), nil); !prevent || msg != "stop" {
+		t.Fatal("Stop was not passed on")
+	}
+}
+
+// WebFetch is added after AugmentTools and must still be guarded.
+func TestWebFetchIsGuarded(t *testing.T) {
+	tools := withWebFetch(context.Background(), nil, "", "")
+	if _, ok := tools[0].(*guardedTool); !ok {
+		t.Fatalf("WebFetch is %T, want a guarded tool", tools[0])
 	}
 }

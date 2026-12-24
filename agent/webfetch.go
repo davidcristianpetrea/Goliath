@@ -21,13 +21,14 @@ import (
 // the proxy. The tool is added after the session's own tools, where agentcore
 // adds it, so the tool list keeps its order. caCert is the recording proxy's
 // CA, trusted to verify the HTTPS it re-signs. Each call goes through the shared
-// egress governor (see governedFetch). tools is not modified.
+// egress governor (see governedFetch). It is added after AugmentTools, so it gets its own
+// panic guard here. tools is not modified.
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
 	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	gated := scoped && scope.Enabled != nil && scope.Enabled()
 	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: intercept.RedirectCheck("WebFetch"),
 		DialContext: intercept.PinnedDialer("WebFetch", scoped), DisableDirectRetry: gated})
-	return append(tools[:len(tools):len(tools)], governedFetch{webFetch})
+	return append(tools[:len(tools):len(tools)], guardPanic(governedFetch{webFetch}))
 }
 
 // egressGovernor resolves the governor of a WebFetch call, once per call so a

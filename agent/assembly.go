@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"sync"
 
+	"github.com/Autumn-27/norma/harness"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -118,4 +119,35 @@ func (g *guardedTool) Call(ctx context.Context, in json.RawMessage, tc *actool.T
 		}
 	}()
 	return g.CoreTool.Call(ctx, in, tc)
+}
+
+// guardHooks recovers panics in the tool hooks, which the harness also runs on the
+// tool's own goroutine, outside guardPanic. A panicking PreToolUse blocks the call: it
+// carries the intercept checks. Stop runs on the caller's goroutine and is passed on.
+func guardHooks(h harness.HookRunner) harness.HookRunner {
+	if h == nil {
+		return nil
+	}
+	return guardedHooks{h}
+}
+
+type guardedHooks struct{ harness.HookRunner }
+
+func (g guardedHooks) PreToolUse(ctx context.Context, name string, input []byte) (block bool, msg string, updated []byte) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error(fmt.Sprintf("[tools] %s pre-tool hook panic: %v\n%s", name, r, debug.Stack()))
+			block, msg, updated = true, "internal error in the pre-call checks; the call was not executed", nil
+		}
+	}()
+	return g.HookRunner.PreToolUse(ctx, name, input)
+}
+
+func (g guardedHooks) PostToolUse(ctx context.Context, name string, input, result []byte, isErr bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error(fmt.Sprintf("[tools] %s post-tool hook panic: %v\n%s", name, r, debug.Stack()))
+		}
+	}()
+	g.HookRunner.PostToolUse(ctx, name, input, result, isErr)
 }

@@ -99,8 +99,8 @@ func hasCLIFlag(args []string, flag string) bool {
 // back is not rewritten on the next start. Any other command or package is
 // left as-is.
 func (d *DB) migrateStockBrowserMCP() error {
-	if v, _, _ := d.GetSetting(browserMCPDirectBinSetting); v == "done" {
-		return nil
+	if done, err := d.seedDone(browserMCPDirectBinSetting); done || err != nil {
+		return err
 	}
 	var command string
 	var argsRaw []byte

@@ -316,11 +316,8 @@ ON CONFLICT (agent_id, var_name) DO UPDATE
 	// ONCE — respects a later user toggle-off (guarded by a settings flag). goals(one-shot
 	// decomposer) and pure orchestrators (mainagent/auto) stay off. Runs after the column
 	// exists (schema applied before seed).
-	if v, _, _ := d.GetSetting("interactive_shell_default_v1"); v != "true" {
-		if _, err := d.Exec(`UPDATE agents SET interactive_shell=true WHERE key IN ('planner','worker')`); err != nil {
-			return fmt.Errorf("seed interactive_shell defaults: %w", err)
-		}
-		_ = d.SetSetting("interactive_shell_default_v1", "true")
+	if err := d.seedInteractiveShellDefault(); err != nil {
+		return fmt.Errorf("seed interactive_shell defaults: %w", err)
 	}
 	// Seed the built-in browser (Playwright) MCP once — DISABLED by default (the
 	// user enables it when needed), no proxy by default. The traffic-capture
@@ -368,6 +365,24 @@ ON CONFLICT (name) DO NOTHING`,
 		return fmt.Errorf("seed target-gate exemptions: %w", err)
 	}
 	return nil
+}
+
+// seedInteractiveShellDefault turns interactive_shell on for planner and worker once.
+// Failing to read or to save the flag is an error: either would turn the shell back on
+// after an operator switched it off.
+func (d *DB) seedInteractiveShellDefault() error {
+	const flag = "interactive_shell_default_v1" // stored as "true", unlike the seedDone flags
+	v, _, err := d.GetSetting(flag)
+	if err != nil {
+		return fmt.Errorf("read seed flag %s: %w", flag, err)
+	}
+	if v == "true" {
+		return nil
+	}
+	if _, err := d.Exec(`UPDATE agents SET interactive_shell=true WHERE key IN ('planner','worker')`); err != nil {
+		return err
+	}
+	return d.SetSetting(flag, "true")
 }
 
 // seedDone reports whether the one-time seed behind flag has already run. A failed

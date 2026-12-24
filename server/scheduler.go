@@ -178,7 +178,11 @@ func (sc *Scheduler) fireIntervals(triggers []*db.AgentTrigger) {
 		if !due {
 			continue
 		}
-		_ = sc.pg.TouchTriggerFire(tr.ID)
+		// Saved before the fire, see advance: otherwise the trigger is due every tick.
+		if err := sc.pg.TouchTriggerFire(tr.ID); err != nil {
+			log.Printf("[scheduler] trigger %d not fired, saving its fire time failed: %v", tr.ID, err)
+			continue
+		}
 		ctx := "\n\n[This run was triggered by the schedule]" + now.Format(" 2006-01-02 15:04:05 MST")
 		sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Scheduled trigger · %s", now.Format("15:04")), tr.IntervalMessage+ctx, 0, false, "", "")
 	}
@@ -205,21 +209,16 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 	// Advance the watermark whether or not any on_finding trigger is active: a
 	// finding fires only for triggers live at the moment it appears. Otherwise a
 	// trigger enabled later would replay the entire historical backlog at once.
-	maxID := last
+	if !sc.advance(schedKeyLastFinding, last, events) || len(want) == 0 {
+		return
+	}
 	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
-		}
-		if len(want) == 0 {
-			continue
-		}
 		msgCtx := fmt.Sprintf("\n\n[This run was triggered by a task finding]\nFinding: [%s/%s] %s",
 			e.VulnClass, e.Severity, e.Summary)
 		for _, tr := range want {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Finding trigger · task#%d", e.TaskID), tr.FindingMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
 }
 
 // fireGoals fires on_goal_met triggers for met goals not yet in the fired set.
@@ -241,13 +240,7 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 		log.Printf("[scheduler] tick skipped: %v", err)
 		return
 	}
-	changed := false
-	for _, e := range events {
-		if fired[e.NodeID] {
-			continue
-		}
-		fired[e.NodeID] = true
-		changed = true
+	for _, e := range sc.consume(schedKeyFiredGoals, fired, events) {
 		if len(want) == 0 {
 			continue
 		}
@@ -255,9 +248,6 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 		for _, tr := range want {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Goal trigger · task#%d", e.TaskID), tr.GoalMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
-	}
-	if changed {
-		sc.saveFiredSet(schedKeyFiredGoals, fired)
 	}
 }
 
@@ -296,18 +286,7 @@ func (sc *Scheduler) newTaskTimeouts() []db.TaskEvent {
 		log.Printf("[scheduler] tick skipped: %v", err)
 		return nil
 	}
-	var out []db.TaskEvent
-	for _, e := range events {
-		if fired[e.NodeID] {
-			continue
-		}
-		fired[e.NodeID] = true
-		out = append(out, e)
-	}
-	if len(out) > 0 {
-		sc.saveFiredSet(schedKeyFiredTimeouts, fired)
-	}
-	return out
+	return sc.consume(schedKeyFiredTimeouts, fired, events)
 }
 
 // fireTaskCreates fires on_task_create triggers for tasks newly created above the
@@ -329,20 +308,15 @@ func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 		return
 	}
 	// Advance the watermark even with no active trigger — see fireFindings.
-	maxID := last
+	if !sc.advance(schedKeyLastTaskCreate, last, events) || len(want) == 0 {
+		return
+	}
 	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
-		}
-		if len(want) == 0 {
-			continue
-		}
 		msgCtx := "\n\n[This run was triggered by task creation]"
 		for _, tr := range want {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Task-create trigger · task#%d", e.TaskID), tr.TaskCreateMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
 }
 
 // fireToolCalls fires on_tool_call triggers for tool calls (tool_result rows) above
@@ -365,14 +339,10 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 		return
 	}
 	// Advance the watermark even with no active trigger — see fireFindings.
-	maxID := last
+	if !sc.advance(schedKeyLastToolCall, last, events) || len(want) == 0 {
+		return
+	}
 	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
-		}
-		if len(want) == 0 {
-			continue
-		}
 		// A failed finding write has no committed finding to report. Keep other
 		// tool-error triggers available for user-defined automation.
 		if e.ToolIsErr && e.Tool == "report_finding" {
@@ -391,7 +361,6 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("Tool trigger · %s · task#%d", e.Tool, e.TaskID), tr.ToolCallMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
-	_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
 }
 
 // containsFold reports whether name is in set (case-insensitive).
@@ -460,8 +429,38 @@ func encodeFiredSet(set map[int64]bool) string {
 	return string(b)
 }
 
-func (sc *Scheduler) saveFiredSet(key string, set map[int64]bool) {
-	if err := sc.pg.SetSchedState(key, encodeFiredSet(set)); err != nil {
-		log.Printf("[scheduler] save %s failed: %v", key, err)
+// advance saves the watermark past events and reports whether they may fire. It runs
+// before the fires: if the save fails nothing fires and the next tick retries, while
+// firing first would start the same runs again on every tick until a save succeeds. The
+// cost is that a crash between the save and the fires loses those fires; the trigger
+// queue is in memory, so a crash loses queued fires anyway.
+func (sc *Scheduler) advance(key string, last int64, events []db.TaskEvent) bool {
+	for _, e := range events {
+		last = max(last, e.NodeID)
 	}
+	if err := sc.pg.SetSchedState(key, strconv.FormatInt(last, 10)); err != nil {
+		log.Printf("[scheduler] nothing fired, saving %s failed: %v", key, err)
+		return false
+	}
+	return true
+}
+
+// consume is advance for the fired sets: it returns the events not in fired once they
+// are saved as fired, or none when the save fails.
+func (sc *Scheduler) consume(key string, fired map[int64]bool, events []db.TaskEvent) []db.TaskEvent {
+	var out []db.TaskEvent
+	for _, e := range events {
+		if !fired[e.NodeID] {
+			fired[e.NodeID] = true
+			out = append(out, e)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if err := sc.pg.SetSchedState(key, encodeFiredSet(fired)); err != nil {
+		log.Printf("[scheduler] nothing fired, saving %s failed: %v", key, err)
+		return nil
+	}
+	return out
 }
