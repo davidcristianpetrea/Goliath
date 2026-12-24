@@ -116,8 +116,9 @@ type readinessInput struct {
 	scopeReason       string // rejection reason when !scopeAllowed
 
 	// dedup
-	dupMarked bool           // this finding is itself marked duplicate
-	dups      []readinessDup // cross-task candidates on shared assets
+	dupMarked        bool           // this finding is itself marked duplicate
+	dups             []readinessDup // cross-task candidates on shared assets
+	dedupUnavailable bool           // the duplicate query errored → cannot confirm uniqueness
 
 	// deny constraints
 	denyConstraints []string
@@ -216,6 +217,11 @@ func evalDedupCheck(in readinessInput) ReadinessCheck {
 		}
 	}
 	switch {
+	case len(exact) == 0 && len(sameClass) == 0 && in.dedupUnavailable:
+		// The overlap query errored: we cannot confirm this finding is unique, so
+		// surface it for review rather than reporting a clean "no duplicates" pass.
+		c.Status = ReadinessWarn
+		c.Reason = "could not check for duplicate findings on this finding's assets; confirm uniqueness manually before submitting"
 	case len(exact) > 0:
 		c.Status = ReadinessFail
 		c.Reason = "a finding with an identical fingerprint already exists in another task"
@@ -239,15 +245,48 @@ func evalDenyCheck(in readinessInput) ReadinessCheck {
 		return c
 	}
 	hits := matchDenyConstraints(in.name, in.vulnClass, in.summary, in.severity, in.poeLevel, in.denyConstraints)
-	if len(hits) == 0 {
-		c.Status = ReadinessPass
-		c.Reason = "finding does not match any recorded program deny constraint"
+	if len(hits) > 0 {
+		c.Status = ReadinessFail
+		c.Reason = "finding appears to match a program deny constraint (likely ineligible / not-applicable)"
+		c.Detail = strings.Join(hits, "; ")
 		return c
 	}
-	c.Status = ReadinessFail
-	c.Reason = "finding appears to match a program deny constraint (likely ineligible / not-applicable)"
-	c.Detail = strings.Join(hits, "; ")
+	// No hit against the known vocabulary. If one or more recorded constraints
+	// could not be mapped to any category, the matcher cannot vouch that they
+	// don't apply — surface them for human review rather than passing silently.
+	if n := countUninterpretableDenyConstraints(in.denyConstraints); n > 0 {
+		c.Status = ReadinessWarn
+		c.Reason = strconv.Itoa(n) + " program deny constraint(s) could not be automatically interpreted — review manually before submitting"
+		return c
+	}
+	c.Status = ReadinessPass
+	c.Reason = "finding does not match any recorded program deny constraint"
 	return c
+}
+
+// countUninterpretableDenyConstraints returns how many non-empty recorded deny
+// constraints mention none of the known deny categories' vocabulary, i.e. the
+// deterministic matcher has no way to decide whether they apply to a finding.
+func countUninterpretableDenyConstraints(constraints []string) int {
+	cats := denyCategories()
+	n := 0
+	for _, raw := range constraints {
+		lc := strings.ToLower(strings.TrimSpace(raw))
+		if lc == "" {
+			continue
+		}
+		mapped := false
+		for _, cat := range cats {
+			if constraintMentions(lc, cat.constraintHas) {
+				mapped = true
+				break
+			}
+		}
+		if !mapped {
+			n++
+		}
+	}
+	return n
 }
 
 func evalFPRiskCheck(in readinessInput) ReadinessCheck {
@@ -559,16 +598,10 @@ func (s *Server) fillReadinessScope(in *readinessInput, taskID int64, f *db.DBFi
 	// Prefer the finding's bound assets; fall back to URLs in its text, matching
 	// the finding scope gate's fallback.
 	if len(f.AssetIDs) > 0 {
-		if assets, aerr := as.GetByIDs(f.AssetIDs); aerr == nil && len(assets) > 0 {
-			in.scopeAllowed = true
-			for _, a := range assets {
-				domains, ips, urls := a.InterceptCandidates()
-				if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
-					in.scopeAllowed = false
-					in.scopeReason = d.Reason
-					return
-				}
-			}
+		assets, aerr := as.GetByIDs(f.AssetIDs)
+		if allowed, reason, resolved := evalAssetScope(assets, aerr, blockRules, allowRules); resolved {
+			in.scopeAllowed = allowed
+			in.scopeReason = reason
 			return
 		}
 	}
@@ -593,6 +626,31 @@ func (s *Server) fillReadinessScope(in *readinessInput, taskID int64, f *db.DBFi
 	in.scopeAllowed = true
 }
 
+// evalAssetScope applies the block/allow gate to a finding's bound assets.
+//
+// resolved reports whether the assets yielded a definitive scope decision. It is
+// true when the gate ran (allowed set accordingly) AND, critically, when the
+// assets could not be read at all (aerr != nil): a finding bound to assets whose
+// records cannot be loaded must fail closed, not fall through to the weaker
+// text/host fallback which could report in-scope. resolved is false only when
+// there was no error but also no assets to evaluate, leaving the caller free to
+// try the text fallback.
+func evalAssetScope(assets []*db.Asset, aerr error, blockRules, allowRules []db.AssetInterceptRule) (allowed bool, reason string, resolved bool) {
+	if aerr != nil {
+		return false, "finding assets could not be read: " + aerr.Error(), true
+	}
+	if len(assets) == 0 {
+		return false, "", false
+	}
+	for _, a := range assets {
+		domains, ips, urls := a.InterceptCandidates()
+		if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
+			return false, d.Reason, true
+		}
+	}
+	return true, "", true
+}
+
 func readinessHostsFromText(text string) (hosts, urls []string) {
 	for _, raw := range reReadinessURL.FindAllString(text, -1) {
 		u, err := url.Parse(strings.TrimRight(raw, ".,;)"))
@@ -613,7 +671,13 @@ func (s *Server) fillReadinessDedup(in *readinessInput, taskID int64, f *db.DBFi
 	}
 	store := s.m.pg.Exploration(0) // expID unused by FindingsSharingAssets
 	nodes, err := store.FindingsSharingAssets(f.AssetIDs, taskID, 50)
-	if err != nil || len(nodes) == 0 {
+	if err != nil {
+		// Cannot confirm uniqueness → mark unavailable so the check warns rather
+		// than silently passing as "no duplicates".
+		in.dedupUnavailable = true
+		return
+	}
+	if len(nodes) == 0 {
 		return
 	}
 	targetFP := agent.FindingFingerprint(db.RecordFindingInput{

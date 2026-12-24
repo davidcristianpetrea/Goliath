@@ -1094,10 +1094,18 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		pctx := e.budgetRoundCtx(e.plannerGateContext(ectx, t, intercept.DefaultTargetWaitBound), t, false)
 		pctx, planSpan := metrics.StartSpan(pctx, "agent.plan")
-		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
-		e.EndLLMCall(t.ID)
-		planSpan.End()
+		var met bool
+		var reason string
+		var err error
+		// Closure so the span end and the in-flight-LLM decrement run on every
+		// path (including a panic or early return inside Plan) without leaking
+		// across loop iterations the way a function-scoped defer would.
+		func() {
+			defer planSpan.End()
+			e.BeginLLMCall(t.ID)
+			defer e.EndLLMCall(t.ID)
+			met, reason, err = planner.Plan(pctx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, t.TargetGuard.Hooks(), emit)
+		}()
 		switch {
 		case err != nil && ectx.Err() == nil:
 			log.Printf("[planner] task %s planning error: %v", t.ID, err)
@@ -1340,17 +1348,22 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	execCtx, execSpan := metrics.StartSpan(workCtx, "agent.execute")
-	e.BeginLLMCall(t.ID)
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
 	var err error
-	if hasChatMessage {
-		reason, wrote, err = worker.ExecuteWithMessage(execCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
-	} else {
-		reason, wrote, err = worker.Execute(execCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
-	}
-	e.EndLLMCall(t.ID)
-	execSpan.End()
+	// Closure so the span end and the in-flight-LLM decrement run on every path
+	// (including a panic or early return inside Execute), never leaking a span or
+	// leaving goliath_active_llm_calls permanently incremented.
+	func() {
+		defer execSpan.End()
+		e.BeginLLMCall(t.ID)
+		defer e.EndLLMCall(t.ID)
+		if hasChatMessage {
+			reason, wrote, err = worker.ExecuteWithMessage(execCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+		} else {
+			reason, wrote, err = worker.Execute(execCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+		}
+	}()
 	// model_error finish → a few extra reruns (retry after backoff). Retry only while
 	// the intent still belongs to this work and the task is not paused/killed/cancelled
 	// [and has not entered settlement]; otherwise yield to the matching branch (no retries during settlement, so backoff does not eat into other workers' graceful-settlement window).
@@ -1363,13 +1376,17 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		if sleepCtx(workCtx, retryBackoff) {
 			break // cancelled during backoff (kill/pause) → handled by the branches below
 		}
-		e.BeginLLMCall(t.ID)
-		if hasChatMessage {
-			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
-		} else {
-			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
-		}
-		e.EndLLMCall(t.ID)
+		// Closure so the in-flight-LLM decrement runs even if a retry's Execute
+		// panics or returns early, keeping the gauge balanced.
+		func() {
+			e.BeginLLMCall(t.ID)
+			defer e.EndLLMCall(t.ID)
+			if hasChatMessage {
+				reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+			} else {
+				reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+			}
+		}()
 	}
 	stopHeartbeat() // no longer busy: the state writes below follow within the just-renewed claim
 	if meter != nil {

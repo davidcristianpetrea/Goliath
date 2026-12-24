@@ -130,6 +130,21 @@ func TestReadiness_SameClassDuplicateWarns(t *testing.T) {
 	}
 }
 
+// Sibling sweep: when the duplicate query is unavailable, the dedup check must
+// warn (cannot confirm uniqueness), not report a clean "no duplicates" pass.
+func TestReadiness_DedupUnavailableWarns(t *testing.T) {
+	in := baseInput()
+	in.dedupUnavailable = true
+	r := evaluateFindingReadiness(in)
+	c, _ := findCheck(r, ReadinessCheckDedup)
+	if c.Status != ReadinessWarn {
+		t.Fatalf("dedup check = %q, want warn when the overlap query is unavailable", c.Status)
+	}
+	if r.Recommendation == ReadinessSubmit {
+		t.Fatal("recommendation should not be submit when uniqueness could not be confirmed")
+	}
+}
+
 func TestReadiness_MarkedDuplicateFails(t *testing.T) {
 	in := baseInput()
 	in.dupMarked = true
@@ -182,6 +197,94 @@ func TestReadiness_NoScopeRulesWarns(t *testing.T) {
 		t.Fatalf("scope check = %q, want warn when no rules configured", c.Status)
 	}
 }
+
+// RDY-1: when a finding is bound to assets but the asset store errors, the scope
+// decision must fail closed (resolved=true, allowed=false) rather than fall
+// through to the weaker text/host fallback which could report in-scope.
+func TestEvalAssetScope_ReadErrorFailsClosed(t *testing.T) {
+	allowed, reason, resolved := evalAssetScope(nil, errReadAssets, nil, nil)
+	if !resolved {
+		t.Fatal("asset read error must resolve the scope decision (not fall through)")
+	}
+	if allowed {
+		t.Fatal("asset read error must NOT be reported as in-scope (fail open)")
+	}
+	if !strings.Contains(reason, "could not be read") {
+		t.Fatalf("reason should explain the read failure, got %q", reason)
+	}
+}
+
+// A read error flowing through the full evaluator yields a scope FAIL and a drop,
+// never an in-scope pass.
+func TestReadiness_ScopeReadErrorNotInScopePass(t *testing.T) {
+	allowed, reason, _ := evalAssetScope(nil, errReadAssets, nil, nil)
+	in := baseInput()
+	in.scopeRulesPresent = true // rules exist; the asset read just failed
+	in.scopeAllowed = allowed
+	in.scopeReason = reason
+	r := evaluateFindingReadiness(in)
+	c, _ := findCheck(r, ReadinessCheckScope)
+	if c.Status == ReadinessPass {
+		t.Fatalf("scope check must not pass when assets could not be read; got %q detail=%q", c.Status, c.Detail)
+	}
+	if c.Status != ReadinessFail {
+		t.Fatalf("scope check = %q, want fail", c.Status)
+	}
+}
+
+// No bound assets and no error → caller may fall back to text matching.
+func TestEvalAssetScope_NoAssetsNotResolved(t *testing.T) {
+	if _, _, resolved := evalAssetScope(nil, nil, nil, nil); resolved {
+		t.Fatal("no assets and no error should leave the decision unresolved (text fallback allowed)")
+	}
+}
+
+// RDY-2: a recorded deny constraint whose wording maps to no known category must
+// force a WARN (review manually), not a silent pass. A recognised non-matching
+// constraint still passes; a recognised matching one still fails.
+func TestReadiness_UninterpretableDenyConstraintWarns(t *testing.T) {
+	in := baseInput() // clean IDOR finding, won't match any category
+	in.denyConstraints = []string{
+		"Testing against the partner billing reconciliation workflow is strictly prohibited per the program addendum.",
+	}
+	r := evaluateFindingReadiness(in)
+	c, _ := findCheck(r, ReadinessCheckDeny)
+	if c.Status != ReadinessWarn {
+		t.Fatalf("deny check = %q, want warn for an uninterpretable constraint; reason=%q", c.Status, c.Reason)
+	}
+	if !strings.Contains(strings.ToLower(c.Reason), "could not be automatically interpreted") {
+		t.Fatalf("warn reason should flag uninterpretable constraints, got %q", c.Reason)
+	}
+}
+
+func TestReadiness_RecognisedNonMatchingDenyPasses(t *testing.T) {
+	in := baseInput() // clean IDOR finding
+	in.denyConstraints = []string{
+		"Do NOT report missing security headers or cookie flags without demonstrated exploitability",
+	}
+	r := evaluateFindingReadiness(in)
+	if c, _ := findCheck(r, ReadinessCheckDeny); c.Status != ReadinessPass {
+		t.Fatalf("deny check = %q, want pass for a recognised constraint the finding does not match", c.Status)
+	}
+}
+
+func TestReadiness_MixedDenyUninterpretablePlusRecognisedWarns(t *testing.T) {
+	in := baseInput() // clean IDOR finding, matches neither
+	in.denyConstraints = []string{
+		"Do NOT report missing security headers without demonstrated exploitability", // recognised, no hit
+		"The acme loyalty points subsystem is explicitly carved out of this engagement.", // uninterpretable
+	}
+	r := evaluateFindingReadiness(in)
+	if c, _ := findCheck(r, ReadinessCheckDeny); c.Status != ReadinessWarn {
+		t.Fatalf("deny check = %q, want warn when any constraint is uninterpretable", c.Status)
+	}
+}
+
+var errReadAssets = errAssetRead("asset store unavailable")
+
+type errAssetRead string
+
+func (e errAssetRead) Error() string { return string(e) }
 
 func TestMatchDenyConstraints(t *testing.T) {
 	cases := []struct {
