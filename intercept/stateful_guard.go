@@ -120,6 +120,27 @@ func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 	g.mu.Unlock()
 }
 
+// ClearTask drops every baseline and mutation lease of taskID. Called when the task is
+// torn down; a task that comes back (archive restore) must take a new baseline.
+func (g *StatefulTargetGuard) ClearTask(taskID string) {
+	if g == nil || taskID == "" {
+		return
+	}
+	prefix := taskID + "\x00"
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for k := range g.baselines {
+		if strings.HasPrefix(k, prefix) {
+			delete(g.baselines, k)
+		}
+	}
+	for k := range g.leases {
+		if strings.HasPrefix(k, prefix) {
+			delete(g.leases, k)
+		}
+	}
+}
+
 var (
 	mutatingMethodFlagRe = regexp.MustCompile(`(?i)(?:^|\s)(?:-X|--request)\s*=*\s*["']?(POST|PUT|PATCH|DELETE)\b`)
 	mutatingBodyFlagRe   = regexp.MustCompile(`(?i)(?:^|\s)(?:-d|--data|--data-raw|--data-binary|--data-urlencode|-F|--form)(?:\s|=)`)

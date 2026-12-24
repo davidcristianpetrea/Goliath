@@ -9,8 +9,8 @@ import "fmt"
 // seeds, so a later disable by the operator is never undone on restart. No agent tool
 // reads or edits intercept rules, so an agent cannot lower them.
 func (d *DB) seedPersistenceApprovalRules() error {
-	if v, _, _ := d.GetSetting("intercept_persistence_rules_v1"); v == "done" {
-		return nil
+	if done, err := d.seedDone("intercept_persistence_rules_v1"); done || err != nil {
+		return err
 	}
 	rules := []struct {
 		name    string

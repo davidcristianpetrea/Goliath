@@ -274,6 +274,12 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				}
 
 				typ := strings.TrimSpace(item.Type)
+				// The documented field is "ip"; "service_ip" is an accepted alias for the
+				// IP that enriches an HTTP service or an endpoint.
+				svcIP := item.ServiceIP
+				if svcIP == "" {
+					svcIP = item.IP
+				}
 				var id int64
 				var err error
 
@@ -316,11 +322,6 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				case "service":
 					// distinguish HTTP vs other by presence of url
 					if item.URL != "" {
-						// agent may send "ip" or "service_ip" for the enrichment IP; accept both
-						svcIP := item.ServiceIP
-						if svcIP == "" {
-							svcIP = item.IP
-						}
 						id, err = t.as.UpsertHTTPService(db.UpsertHTTPServiceReq{
 							URL:           item.URL,
 							Technologies:  item.Technologies,
@@ -348,7 +349,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 						URL:    item.URL,
 						Method: item.Method,
 						Params: item.Params,
-						IP:     item.ServiceIP,
+						IP:     svcIP,
 						TaskID: taskID,
 					})
 
@@ -389,13 +390,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				// boundary (the filter basis for list/query); the coverage switch only
 				// decides whether to use it as the denominator for metrics, not whether
 				// to accumulate the scope itself.
-				{
-					svcIP := item.ServiceIP
-					if svcIP == "" {
-						svcIP = item.IP
-					}
-					_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
-				}
+				_ = t.as.AddAutoScope(taskID, typ, item.Domain, item.URL, svcIP)
 			}
 
 			return jsonResult(map[string]any{

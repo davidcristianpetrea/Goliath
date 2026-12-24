@@ -370,13 +370,24 @@ ON CONFLICT (name) DO NOTHING`,
 	return nil
 }
 
+// seedDone reports whether the one-time seed behind flag has already run. A failed
+// read is an error, never "not seeded": seeding again would re-add rules the operator
+// removed.
+func (d *DB) seedDone(flag string) (bool, error) {
+	v, _, err := d.GetSetting(flag)
+	if err != nil {
+		return false, fmt.Errorf("read seed flag %s: %w", flag, err)
+	}
+	return v == "done", nil
+}
+
 // seedDefaultAssetInterceptRules inserts the built-in asset blocklist (fuzzy
 // domain matches for government / education sites) once on first startup. Gated
 // by a settings flag so a user's later disable/delete is never resurrected on
 // restart — same policy as the intercept-rule seed.
 func (d *DB) seedDefaultAssetInterceptRules() error {
-	if v, _, _ := d.GetSetting("asset_intercept_default_rules_v1"); v == "done" {
-		return nil
+	if done, err := d.seedDone("asset_intercept_default_rules_v1"); done || err != nil {
+		return err
 	}
 	rules := []struct {
 		kind    string
@@ -437,8 +448,8 @@ ON CONFLICT (agent_id, skill_name) DO NOTHING`, key, skillName); err != nil {
 // first startup. The seed is gated by a settings flag so user edits (disable,
 // delete, re-order) are never overwritten on subsequent restarts.
 func (d *DB) seedDefaultInterceptRules() error {
-	if v, _, _ := d.GetSetting("intercept_default_rules_v1"); v == "done" {
-		return nil
+	if done, err := d.seedDone("intercept_default_rules_v1"); done || err != nil {
+		return err
 	}
 	type rule struct {
 		name     string
@@ -632,8 +643,8 @@ ON CONFLICT DO NOTHING`,
 // curl/wget/nc pipe pattern mis-fires on legitimate CTF/pentest reverse-shell and
 // data-transfer pipes); enable it manually when exfil gating is actually wanted.
 func (d *DB) seedDefaultInterceptRulesV2() error {
-	if v, _, _ := d.GetSetting("intercept_default_rules_v2"); v == "done" {
-		return nil
+	if done, err := d.seedDone("intercept_default_rules_v2"); done || err != nil {
+		return err
 	}
 	rules := []struct {
 		name     string
@@ -690,8 +701,8 @@ ON CONFLICT DO NOTHING`,
 const deleteEndpointPathPattern = `(?i)/(?:(?:delete|remove|unlink|erase|destroy)[-\w]*|del)(?:[/?#"'\s]|$)`
 
 func (d *DB) seedDefaultInterceptRulesV3() error {
-	if v, _, _ := d.GetSetting("intercept_default_rules_v3"); v == "done" {
-		return nil
+	if done, err := d.seedDone("intercept_default_rules_v3"); done || err != nil {
+		return err
 	}
 	const name = "[built-in] Delete-style endpoint paths"
 	if _, err := d.Exec(`

@@ -354,6 +354,9 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 	// or early return inside Plan), mirroring OBS-1's deferred teardown at the
 	// agent.plan/agent.execute sites.
 	func() {
+		// A panic counts as a failed judgment (met stays false), so the settle
+		// sequence still reaches a terminal state.
+		defer recoverRun("task "+t.ID+" final planning round", &err)
 		e.BeginLLMCall(t.ID)
 		defer e.EndLLMCall(t.ID)
 		met, reason, err = planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.Goal, t.drainTriggers(), t.TargetGuard.Hooks(), emit)

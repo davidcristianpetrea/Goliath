@@ -7,6 +7,7 @@ import (
 	"compress/zlib"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -324,6 +325,26 @@ func (s *Server) reverifyFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid finding id")
 		return
 	}
+	// The body is optional, but a malformed one is a client error: ignoring it would
+	// verify with other values than the caller sent.
+	var req struct {
+		POELevel *int     `json:"poe_level"`
+		Quotes   []string `json:"quotes"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err == nil {
+		if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+			writeErr(w, 400, "invalid JSON: unexpected data after the body")
+			return
+		}
+	} else if !errors.Is(err, io.EOF) {
+		writeErr(w, 400, "invalid JSON: "+err.Error())
+		return
+	}
+	if req.POELevel != nil && (*req.POELevel < 0 || *req.POELevel > 4) {
+		writeErr(w, 400, fmt.Sprintf("invalid poe_level %d (want 0-4)", *req.POELevel))
+		return
+	}
 	f, err := pg.GetFinding(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -333,11 +354,6 @@ func (s *Server) reverifyFinding(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
-	var req struct {
-		POELevel *int     `json:"poe_level"`
-		Quotes   []string `json:"quotes"`
-	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
 	poe := f.PoELevel
 	if req.POELevel != nil {
 		poe = *req.POELevel

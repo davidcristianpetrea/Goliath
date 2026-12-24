@@ -969,7 +969,7 @@ func (t *Traffic) spillAt(body []byte, contentType string, maxInline int) stored
 	}
 	blobPath := filepath.Join(blobDir, h+".bin")
 	if _, err := os.Stat(blobPath); os.IsNotExist(err) {
-		if err := os.WriteFile(blobPath, body, 0o600); err != nil {
+		if err := writeBlobAtomic(blobDir, blobPath, h, body); err != nil {
 			slog.Error("[traffic] failed to write blob", "hash", h, "err", err)
 			return storedBody{inline: clipBytes(body, blobPreview), index: indexText()}
 		}
