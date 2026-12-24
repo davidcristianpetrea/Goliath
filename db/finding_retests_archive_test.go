@@ -50,13 +50,19 @@ func TestRetestHistorySurvivesArchiveRestore(t *testing.T) {
 	if err = d.RecordFindingRetestResult(t.Context(), conv.ID, "reproduced", "still vulnerable", "PoC response body"); err != nil {
 		t.Fatal(err)
 	}
+	// Recording a result does not itself finish the retest (status stays 'running');
+	// move it to the terminal 'completed' state so this exercises the realistic case
+	// of archiving finished retest work.
+	if err = d.FinishFindingRetest(r.ID, "completed", "retest done"); err != nil {
+		t.Fatal(err)
+	}
 
 	before, err := d.ListFindingRetests(f.FindingID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(before) != 1 || before[0].Verdict != "reproduced" {
-		t.Fatalf("pre-archive retests = %+v, want one reproduced verdict", before)
+	if len(before) != 1 || before[0].Verdict != "reproduced" || before[0].Status != "completed" {
+		t.Fatalf("pre-archive retests = %+v, want one completed/reproduced verdict", before)
 	}
 
 	// Full archive round-trip.
