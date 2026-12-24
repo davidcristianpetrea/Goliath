@@ -321,9 +321,16 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, budget bool)
 	tTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	// The final round judges, it does not explore: a gated call never waits here.
 	fctx = e.plannerGateContext(fctx, t, 0)
-	e.BeginLLMCall(t.ID)
-	met, reason, err := planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.Goal, t.drainTriggers(), t.TargetGuard.Hooks(), emit)
-	e.EndLLMCall(t.ID)
+	var reason string
+	var err error
+	// Closure so the in-flight-LLM decrement runs on every path (including a panic
+	// or early return inside Plan), mirroring OBS-1's deferred teardown at the
+	// agent.plan/agent.execute sites.
+	func() {
+		e.BeginLLMCall(t.ID)
+		defer e.EndLLMCall(t.ID)
+		met, reason, err = planner.Plan(fctx, tTaskID, e.m.assets, t.Store, t.Goal, t.drainTriggers(), t.TargetGuard.Hooks(), emit)
+	}()
 	if err != nil {
 		log.Printf("[deadline] task %s final planning error: %v", t.ID, err)
 	} else if met {

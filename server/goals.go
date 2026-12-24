@@ -402,10 +402,16 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 		as = s.m.Assets()
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
-	decomposed, err := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
-	s.engine.EndLLMCall(t.ID)
+	var decomposed []agent.GoalSpec
+	var err error
+	// Closure so the in-flight-LLM decrement runs on every path (including a panic
+	// or early return inside decomposition), mirroring OBS-1's deferred teardown.
+	func() {
+		s.engine.BeginLLMCall(t.ID)
+		defer s.engine.EndLLMCall(t.ID)
+		decomposed, err = agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
+	}()
 	if err != nil {
 		if errors.Is(err, agent.ErrGoalDecompositionNoProvider) {
 			// No LLM provider is configured yet: preserve the pre-existing fallback
