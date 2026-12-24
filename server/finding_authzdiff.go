@@ -38,17 +38,22 @@ const maxCapturedReplayBody = 1 << 20 // 1 MiB
 
 func (s *Server) toolDiffIdentity() actool.CoreTool {
 	return wrTool("diff_identity",
-		"Corroborate an access-control / IDOR (broken object-level authorization) finding by replaying its captured request under TWO identities and comparing the privilege delta — the proof for this class is intrinsically a comparison, not a single capture. Only usable inside a vulnerability-retest session: the finding is taken from the current retest, not from any argument. identity_a is the credential expected to be authorized; identity_b is the second identity (another account, or \"anonymous\"). Each identity is a task-credential id from this task's sealed vault (see list_task_credentials), applied as HTTP Basic auth; no secondary credential is ever accepted inline, persisted or logged. The replay goes through the recording proxy and ONLY after the target gate approves the URL — an out-of-scope or not-yet-pinned target is refused (pin it first, then re-run); nothing is dialed on refusal. The redacted L3 result is appended to the finding's verification_note as corroboration (a genuine delta) or a likely-false-positive signal (no delta); it NEVER auto-submits and NEVER marks the finding verified.",
+		"Corroborate an access-control / IDOR (broken object-level authorization) finding by replaying its captured request under TWO identities and comparing what each receives — the proof for this class is intrinsically a comparison, not a single capture. Only usable inside a vulnerability-retest session: the finding is taken from the current retest, not from any argument. identity_a is the credential expected to be authorized for the resource; identity_b is the SECOND identity (another account that should NOT reach it, or \"anonymous\"). Each identity is a task-credential id from this task's sealed vault (see list_task_credentials), applied as HTTP Basic auth; no secondary credential is ever accepted inline, persisted or logged. The finding is CORROBORATED when identity_b obtains the same successful protected resource as identity_a (B reached A's resource — a real IDOR); it is REFUTED (likely false positive) when identity_b is denied or receives a materially different result (access control is working); and INCONCLUSIVE when there is nothing to compare (identity_a itself did not obtain the resource, or a decisive body is empty). Only safe GET/HEAD requests are replayed by default — a state-changing method (POST/PUT/PATCH/DELETE) is refused unless allow_unsafe_method is set, because the request is replayed once per identity. The replay goes through the recording proxy and ONLY after the target gate approves the URL — an out-of-scope or not-yet-pinned target is refused (pin it first, then re-run); nothing is dialed on refusal. The redacted L3 result is appended to the finding's verification_note as corroboration or a refutation/likely-false-positive signal; it NEVER auto-submits and NEVER marks the finding verified.",
 		objSchema(map[string]any{
 			"identity_a": strParam("task-credential id for the primary (expected-authorized) identity"),
 			"identity_b": strParam("task-credential id for the second identity, or \"anonymous\" for the authenticated-vs-anonymous case"),
 			"binding_id": strParam("optional: which bound captured exchange to replay (from get_finding_traffic); omit to use the finding's first bound request"),
+			"allow_unsafe_method": map[string]any{
+				"type":        "boolean",
+				"description": "optional operator opt-in: replay a non-safe method (POST/PUT/PATCH/DELETE). diff_identity replays the captured request once per identity, so a state-changing method is refused by default (it would change target state twice); set true ONLY if this request is known to be side-effect free",
+			},
 		}, "identity_a", "identity_b"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
-				IdentityA string `json:"identity_a"`
-				IdentityB string `json:"identity_b"`
-				BindingID string `json:"binding_id"`
+				IdentityA         string `json:"identity_a"`
+				IdentityB         string `json:"identity_b"`
+				BindingID         string `json:"binding_id"`
+				AllowUnsafeMethod bool   `json:"allow_unsafe_method"`
 			}
 			if err := json.Unmarshal(in, &a); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -109,10 +114,11 @@ func (s *Server) toolDiffIdentity() actool.CoreTool {
 				authzdiff.ProxyReplayer{Traffic: s.m.Traffic()},
 				authzdiff.VerificationNoteSink{DB: s.m.pg},
 				authzdiff.Request{
-					FindingID: rt.FindingID,
-					Captured:  captured,
-					IdentityA: idA,
-					IdentityB: idB,
+					FindingID:         rt.FindingID,
+					Captured:          captured,
+					IdentityA:         idA,
+					IdentityB:         idB,
+					AllowUnsafeMethod: a.AllowUnsafeMethod,
 				})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

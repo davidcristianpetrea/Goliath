@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -75,6 +76,23 @@ type Request struct {
 	Captured  CapturedRequest
 	IdentityA Identity
 	IdentityB Identity
+	// AllowUnsafeMethod is an explicit operator opt-in to replay a non-safe method
+	// (anything other than GET/HEAD). diff_identity replays the captured request
+	// once per identity, so a captured POST/PUT/PATCH/DELETE would change target
+	// state twice; it is refused unless the operator sets this. It never adds a
+	// network bypass — the replay still goes through the target gate.
+	AllowUnsafeMethod bool
+}
+
+// safeMethod reports whether an HTTP method is side-effect free (safe to replay).
+// Only GET and HEAD are replayed by default; every other method is refused unless
+// the operator explicitly opts in (see Request.AllowUnsafeMethod).
+func safeMethod(method string) bool {
+	switch strings.ToUpper(strings.TrimSpace(method)) {
+	case http.MethodGet, http.MethodHead:
+		return true
+	}
+	return false
 }
 
 func (r Request) validate() error {
@@ -105,6 +123,15 @@ func Verify(ctx context.Context, gate Gate, replayer Replayer, sink Sink, req Re
 	}
 	if gate == nil || replayer == nil {
 		return nil, errors.New("authzdiff: gate and replayer are required")
+	}
+
+	// diff_identity replays the captured request once per identity. A non-safe
+	// method would therefore change target state twice during a retest, so only
+	// GET/HEAD are replayed unless the operator has explicitly opted in. This is
+	// refused before the gate and before any replay — no network bypass is added.
+	if !safeMethod(req.Captured.Method) && !req.AllowUnsafeMethod {
+		metrics.AuthzDiff("blocked")
+		return nil, fmt.Errorf("authzdiff: diff_identity only replays safe GET/HEAD requests; a %s would change target state (it is replayed once per identity). Re-run with the explicit unsafe-method opt-in only if this request is known to be side-effect free", strings.ToUpper(strings.TrimSpace(req.Captured.Method)))
 	}
 
 	// The target gate is enforced ONCE for the URL before either replay: a URL

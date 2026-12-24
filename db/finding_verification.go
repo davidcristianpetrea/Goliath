@@ -20,6 +20,77 @@ func (d *DB) FindingVerification(findingID int64) (status string, poe int, note 
 	return status, poe, note, err
 }
 
+// AppendFindingVerificationNote atomically appends one line to a finding's
+// verification_note WITHOUT touching verification_status or poe_level, enforcing
+// a total rune cap on the column. It is used by the authorization-diff primitive
+// (I-18) so concurrent corroboration runs cannot clobber each other (a read in
+// one goroutine then a write in another would lose the first append) and so the
+// column cannot grow without bound across repeated runs. The append and the cap
+// happen inside one transaction with a row lock, so it is a single atomic update.
+//
+// When the capped note would exceed totalCap runes, the OLDEST content is dropped
+// (the most recent corroboration is kept) and a truncation marker is prefixed.
+// totalCap <= 0 disables the cap.
+func (d *DB) AppendFindingVerificationNote(findingID int64, line string, totalCap int) error {
+	tx, err := d.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var note string
+	err = tx.QueryRow(
+		`SELECT COALESCE(verification_note,'') FROM findings WHERE id=$1 FOR UPDATE`,
+		findingID).Scan(&note)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrFindingNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	if note != "" {
+		note += "\n"
+	}
+	note += line
+	note = capNoteRunes(note, totalCap)
+
+	res, err := tx.Exec(`UPDATE findings SET verification_note=$2 WHERE id=$1`, findingID, note)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrFindingNotFound
+	}
+	return tx.Commit()
+}
+
+// capNoteRunes bounds s to at most cap runes, keeping the TRAILING (most recent)
+// content and cutting on a rune boundary so a multi-byte UTF-8 character is never
+// split (PostgreSQL rejects an invalid byte sequence). A truncation marker is
+// prefixed when content was dropped. cap <= 0 returns s unchanged.
+func capNoteRunes(s string, cap int) string {
+	if cap <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= cap {
+		return s
+	}
+	const marker = "…[older notes truncated]\n"
+	mr := []rune(marker)
+	if cap <= len(mr) {
+		// Degenerate cap smaller than the marker: just keep the trailing runes.
+		return string(r[len(r)-cap:])
+	}
+	keep := cap - len(mr)
+	return marker + string(r[len(r)-keep:])
+}
+
 // Machine-checked verification state of a finding (S1). Kept apart from
 // findings.status, which is the human disposition. Values are validated here
 // (server-side), not by a CHECK constraint, like the other findings columns.

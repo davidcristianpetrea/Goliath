@@ -3,11 +3,14 @@ package authzdiff
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // --- fakes ------------------------------------------------------------------
@@ -63,31 +66,53 @@ func primaryAndSecondary(primaryTok, secondaryTok string) (Identity, Identity) {
 
 // --- Analyze unit tests -----------------------------------------------------
 
-func TestAnalyzePrivilegeDeltaCorroborates(t *testing.T) {
-	// Primary (owner) is granted; secondary (other user) is denied: a genuine
-	// privilege delta that corroborates the access-control finding.
+func TestAnalyzeSecondIdentityDeniedRefutes(t *testing.T) {
+	// identity_a (owner) is granted; identity_b (other user) is DENIED: access
+	// control is working, so the IDOR finding is refuted (likely false positive),
+	// NOT corroborated.
 	a := Exchange{Status: 200, Body: []byte(`{"email":"owner@example.com","balance":100}`)}
 	a.BodyLen = len(a.Body)
 	b := Exchange{Status: 403, Body: []byte(`{"error":"forbidden"}`)}
 	b.BodyLen = len(b.Body)
 
 	_, verdict, reason := Analyze(a, b)
-	if verdict != VerdictCorroborates {
-		t.Fatalf("want corroborates, got %q (%s)", verdict, reason)
+	if verdict != VerdictLikelyFalsePositive {
+		t.Fatalf("want likely_false_positive (B denied → access control works), got %q (%s)", verdict, reason)
 	}
 }
 
-func TestAnalyzeBothGrantedDifferentBodyCorroborates(t *testing.T) {
-	// Both identities get 200 but see different resources: a content privilege
-	// delta still corroborates, and the decisive differing fields are recorded.
+func TestAnalyzeSecondIdentityGetsSameResourceCorroborates(t *testing.T) {
+	// identity_b obtains the SAME protected resource as identity_a: B reached A's
+	// resource — a true IDOR that corroborates the finding.
+	body := []byte(`{"id":1,"owner":"alice","balance":100}`)
+	a := Exchange{Status: 200, Body: body, BodyLen: len(body)}
+	b := Exchange{Status: 200, Body: append([]byte(nil), body...), BodyLen: len(body)}
+
+	delta, verdict, reason := Analyze(a, b)
+	if verdict != VerdictCorroborates {
+		t.Fatalf("want corroborates (B got A's resource), got %q (%s)", verdict, reason)
+	}
+	if !delta.BodiesEqual {
+		t.Fatalf("expected bodies_equal true")
+	}
+	if len(delta.BodyFields) != 0 {
+		t.Fatalf("expected no field diffs, got %+v", delta.BodyFields)
+	}
+}
+
+func TestAnalyzeBothGrantedDifferentBodyRefutes(t *testing.T) {
+	// Both identities get 200 but see DIFFERENT resources: identity_b did not
+	// obtain identity_a's resource (each saw their own) — access control is
+	// working, so this refutes the IDOR; the decisive differing fields are still
+	// recorded for the human.
 	a := Exchange{Status: 200, Body: []byte(`{"id":1,"owner":"alice","secret":"A"}`)}
 	a.BodyLen = len(a.Body)
 	b := Exchange{Status: 200, Body: []byte(`{"id":1,"owner":"bob","secret":"B"}`)}
 	b.BodyLen = len(b.Body)
 
 	delta, verdict, _ := Analyze(a, b)
-	if verdict != VerdictCorroborates {
-		t.Fatalf("want corroborates, got %q", verdict)
+	if verdict != VerdictLikelyFalsePositive {
+		t.Fatalf("want likely_false_positive (different resources), got %q", verdict)
 	}
 	gotPaths := map[string]bool{}
 	for _, f := range delta.BodyFields {
@@ -103,26 +128,9 @@ func TestAnalyzeBothGrantedDifferentBodyCorroborates(t *testing.T) {
 	}
 }
 
-func TestAnalyzeNoDeltaFlagsLikelyFalsePositive(t *testing.T) {
-	// Both identities receive the SAME protected resource: no privilege delta,
-	// recorded as a likely false positive (non-corroborating).
-	body := []byte(`{"id":1,"owner":"alice","balance":100}`)
-	a := Exchange{Status: 200, Body: body, BodyLen: len(body)}
-	b := Exchange{Status: 200, Body: append([]byte(nil), body...), BodyLen: len(body)}
-
-	delta, verdict, reason := Analyze(a, b)
-	if verdict != VerdictLikelyFalsePositive {
-		t.Fatalf("want likely_false_positive, got %q (%s)", verdict, reason)
-	}
-	if !delta.BodiesEqual {
-		t.Fatalf("expected bodies_equal true")
-	}
-	if len(delta.BodyFields) != 0 {
-		t.Fatalf("expected no field diffs, got %+v", delta.BodyFields)
-	}
-}
-
-func TestAnalyzeBothDeniedInconclusive(t *testing.T) {
+func TestAnalyzeAuthorizedIdentityDeniedInconclusive(t *testing.T) {
+	// identity_a itself did not obtain the resource: there is no successful
+	// protected resource to test identity_b against — inconclusive.
 	a := Exchange{Status: 401, Body: []byte(`{"error":"unauthorized"}`)}
 	a.BodyLen = len(a.Body)
 	b := Exchange{Status: 403, Body: []byte(`{"error":"forbidden"}`)}
@@ -130,16 +138,59 @@ func TestAnalyzeBothDeniedInconclusive(t *testing.T) {
 
 	_, verdict, _ := Analyze(a, b)
 	if verdict != VerdictInconclusive {
-		t.Fatalf("want inconclusive, got %q", verdict)
+		t.Fatalf("want inconclusive (A failed), got %q", verdict)
 	}
 }
 
-func TestAnalyzeNonJSONLengthDelta(t *testing.T) {
+func TestAnalyzeNonJSONSameBodyCorroborates(t *testing.T) {
+	// Both 200 with identical non-JSON bodies: identity_b got A's resource.
+	body := []byte("the same opaque protected resource payload")
+	a := Exchange{Status: 200, Body: body, BodyLen: len(body)}
+	b := Exchange{Status: 200, Body: append([]byte(nil), body...), BodyLen: len(body)}
+	_, verdict, _ := Analyze(a, b)
+	if verdict != VerdictCorroborates {
+		t.Fatalf("identical non-JSON resource should corroborate, got %q", verdict)
+	}
+}
+
+func TestAnalyzeNonJSONDifferentBodyRefutes(t *testing.T) {
+	// Both 200 but different non-JSON bodies: B did not get A's resource.
 	a := Exchange{Status: 200, Body: []byte("short"), BodyLen: 5}
 	b := Exchange{Status: 200, Body: []byte("a much longer response body"), BodyLen: 27}
 	_, verdict, _ := Analyze(a, b)
-	if verdict != VerdictCorroborates {
-		t.Fatalf("non-JSON length delta should corroborate, got %q", verdict)
+	if verdict != VerdictLikelyFalsePositive {
+		t.Fatalf("non-JSON different resource should refute, got %q", verdict)
+	}
+}
+
+func TestAnalyzeEmptyBodyInconclusive(t *testing.T) {
+	// Both 200 but a decisive body is empty: cannot decide whether B got A's
+	// resource — inconclusive.
+	a := Exchange{Status: 200, Body: []byte(`{"id":1}`), BodyLen: 8}
+	b := Exchange{Status: 204, Body: nil, BodyLen: 0}
+	_, verdict, _ := Analyze(a, b)
+	if verdict != VerdictInconclusive {
+		t.Fatalf("empty decisive body should be inconclusive, got %q", verdict)
+	}
+}
+
+func TestAnalyzeDifferenceBeyondDisplayLimitRefutes(t *testing.T) {
+	// Two JSON strings that are identical up to the 120-char display limit but
+	// differ AFTER it must be judged different resources (full-value compare, M-11)
+	// — so B did not get A's resource and the finding is refuted, not a false
+	// "same resource" corroboration.
+	prefix := strings.Repeat("x", maxFieldValue+10)
+	a := Exchange{Status: 200, Body: []byte(`{"blob":"` + prefix + `AAAA"}`)}
+	a.BodyLen = len(a.Body)
+	b := Exchange{Status: 200, Body: []byte(`{"blob":"` + prefix + `BBBB"}`)}
+	b.BodyLen = len(b.Body)
+
+	delta, verdict, _ := Analyze(a, b)
+	if verdict != VerdictLikelyFalsePositive {
+		t.Fatalf("values differing only after the display limit must count as different (M-11), got %q", verdict)
+	}
+	if delta.BodiesEqual {
+		t.Fatalf("bodies must not be reported equal when they differ past the display limit")
 	}
 }
 
@@ -160,9 +211,12 @@ func baseRequest(a, b Identity) Request {
 
 func TestVerifyCorroboratesAndNeverAutoVerifies(t *testing.T) {
 	a, b := primaryAndSecondary("Bearer owner-token-1111", "Bearer other-token-2222")
+	// identity_b obtains the SAME protected resource as identity_a: a true IDOR
+	// that corroborates the finding.
+	resource := []byte(`{"order":123,"owner":"alice","total":100}`)
 	rp := &fakeReplayer{byAuth: map[string]Exchange{
-		"Bearer owner-token-1111": {Status: 200, Body: []byte(`{"owner":"alice"}`), BodyLen: 17},
-		"Bearer other-token-2222": {Status: 403, Body: []byte(`{"error":"forbidden"}`), BodyLen: 21},
+		"Bearer owner-token-1111": {Status: 200, Body: append([]byte(nil), resource...), BodyLen: len(resource)},
+		"Bearer other-token-2222": {Status: 200, Body: append([]byte(nil), resource...), BodyLen: len(resource)},
 	}}
 	gate := &fakeGate{}
 	sink := &recordingSink{}
@@ -208,21 +262,25 @@ func TestVerifyBlockedByGateDoesNotReplay(t *testing.T) {
 
 func TestVerifyAnonymousStripsCapturedAuth(t *testing.T) {
 	// authenticated-vs-anonymous: identity B strips the captured Authorization.
+	// Here the anonymous replay OBTAINS the same protected resource the authorized
+	// identity does — the unified anon-corroborates case (anonymous reaching the
+	// resource is the real exposure).
 	primary := Identity{Class: IdentityPrimary, SetHeaders: []Header{{Name: "Authorization", Value: "Bearer owner-token-1111"}}}
 	anon := Identity{Class: IdentityAnonymous, StripHeaders: []string{"Authorization"}}
 	req := baseRequest(primary, anon)
 	req.Captured.Headers = append(req.Captured.Headers, Header{Name: "Authorization", Value: "Bearer owner-token-1111"})
 
+	resource := []byte(`{"order":123,"owner":"alice"}`)
 	rp := &fakeReplayer{
-		byAuth: map[string]Exchange{"Bearer owner-token-1111": {Status: 200, Body: []byte(`{"owner":"alice"}`), BodyLen: 17}},
-		anon:   Exchange{Status: 401, Body: []byte(`{"error":"login required"}`), BodyLen: 26},
+		byAuth: map[string]Exchange{"Bearer owner-token-1111": {Status: 200, Body: append([]byte(nil), resource...), BodyLen: len(resource)}},
+		anon:   Exchange{Status: 200, Body: append([]byte(nil), resource...), BodyLen: len(resource)},
 	}
 	art, err := Verify(context.Background(), &fakeGate{}, rp, nil, req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if art.Verdict != VerdictCorroborates {
-		t.Fatalf("auth-vs-anon privilege delta should corroborate, got %q", art.Verdict)
+		t.Fatalf("anonymous obtaining the protected resource should corroborate, got %q", art.Verdict)
 	}
 	// The anonymous replay must have carried NO Authorization header.
 	for _, c := range rp.calls {
@@ -234,6 +292,31 @@ func TestVerifyAnonymousStripsCapturedAuth(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// --- M-12: target gate fails closed when no target is extracted -------------
+
+func TestTargetGateRefusesWhenNoTargetExtracted(t *testing.T) {
+	// A non-empty URL with no extractable host must be REFUSED (fail-closed), not
+	// treated as "no unapproved targets" = approved (M-12). The interceptor is
+	// non-nil but the refusal happens before CheckTargets is consulted.
+	gate := TargetGate{Interceptor: intercept.New(nil)}
+	err := gate.Allow(context.Background(), "http:///no/host/only/a/path")
+	if err == nil {
+		t.Fatal("a URL yielding no target must be refused, not approved")
+	}
+	if !strings.Contains(err.Error(), "fail-closed") {
+		t.Fatalf("expected a fail-closed refusal, got %v", err)
+	}
+}
+
+func TestTargetGateAllowsWellFormedURLWithGateOff(t *testing.T) {
+	// A well-formed URL extracts a target; with the gate off (Scope.Enabled nil)
+	// CheckTargets defers and the call is allowed, as before.
+	gate := TargetGate{Interceptor: intercept.New(nil)}
+	if err := gate.Allow(context.Background(), "https://example.com/api/orders/123"); err != nil {
+		t.Fatalf("a well-formed in-URL target with the gate off should pass, got %v", err)
 	}
 }
 
@@ -314,36 +397,147 @@ func TestSafeHeaderNamesDropsSensitiveValues(t *testing.T) {
 
 // --- VerificationNoteSink: never upgrades status ----------------------------
 
+// fakeVerifier is an in-memory stand-in for the atomic-append DB method. It never
+// exposes status/poe writes, mirroring that AppendFindingVerificationNote touches
+// only verification_note, so status/poe are preserved by construction.
 type fakeVerifier struct {
-	status string
-	poe    int
-	note   string
+	status  string // only read in assertions; the append path never writes it
+	poe     int
+	note    string
+	appends int
 }
 
-func (f *fakeVerifier) FindingVerification(int64) (string, int, string, error) {
-	return f.status, f.poe, f.note, nil
-}
-func (f *fakeVerifier) SetFindingVerification(_ int64, status string, poe int, note string) error {
-	f.status, f.poe, f.note = status, poe, note
+func (f *fakeVerifier) AppendFindingVerificationNote(_ int64, line string, totalCap int) error {
+	if f.note != "" {
+		f.note += "\n"
+	}
+	f.note += line
+	if totalCap > 0 {
+		if r := []rune(f.note); len(r) > totalCap {
+			f.note = string(r[len(r)-totalCap:])
+		}
+	}
+	f.appends++
 	return nil
 }
 
-func TestVerificationNoteSinkPreservesStatus(t *testing.T) {
+func TestVerificationNoteSinkAppendsAndPreservesStatus(t *testing.T) {
 	fv := &fakeVerifier{status: "unverified", poe: 1, note: "prior note"}
 	sink := VerificationNoteSink{DB: fv}
 	art := &Artifact{FindingID: 7, Corroborates: true, Verdict: VerdictCorroborates, ProofLevel: 3,
 		IdentityA: IdentityRecord{Class: IdentityPrimary}, IdentityB: IdentityRecord{Class: IdentitySecondary},
-		Delta: Delta{StatusA: 200, StatusB: 403}}
+		Delta: Delta{StatusA: 200, StatusB: 200}}
 	if err := sink.RecordCorroboration(context.Background(), art); err != nil {
 		t.Fatal(err)
 	}
-	if fv.status != "unverified" {
-		t.Fatalf("sink must never change verification_status, got %q", fv.status)
-	}
-	if fv.poe != 1 {
-		t.Fatalf("sink must not change poe_level, got %d", fv.poe)
+	// The sink goes only through the atomic append; it never calls any
+	// status/poe-mutating method (the interface exposes none), so status/poe are
+	// preserved by construction.
+	if fv.status != "unverified" || fv.poe != 1 {
+		t.Fatalf("sink must never change verification_status/poe_level, got %q/%d", fv.status, fv.poe)
 	}
 	if !strings.Contains(fv.note, "prior note") || !strings.Contains(fv.note, "corroborating") {
 		t.Fatalf("expected appended corroboration, got %q", fv.note)
+	}
+	if fv.appends != 1 {
+		t.Fatalf("expected exactly one atomic append, got %d", fv.appends)
+	}
+}
+
+// --- M-10: safe-method refusal ----------------------------------------------
+
+func TestVerifyRefusesUnsafeMethodByDefault(t *testing.T) {
+	for _, m := range []string{"POST", "put", "PATCH", "DELETE"} {
+		a, b := primaryAndSecondary("Bearer owner-token-1111", "Bearer other-token-2222")
+		req := baseRequest(a, b)
+		req.Captured.Method = m
+		rp := &fakeReplayer{}
+		_, err := Verify(context.Background(), &fakeGate{}, rp, nil, req)
+		if err == nil {
+			t.Fatalf("%s must be refused by default", m)
+		}
+		if !strings.Contains(err.Error(), "GET/HEAD") {
+			t.Fatalf("expected a safe-method refusal for %s, got %v", m, err)
+		}
+		if len(rp.calls) != 0 {
+			t.Fatalf("a refused %s must never be replayed, got %d replays", m, len(rp.calls))
+		}
+	}
+}
+
+func TestVerifyAllowsUnsafeMethodWithOptIn(t *testing.T) {
+	a, b := primaryAndSecondary("Bearer owner-token-1111", "Bearer other-token-2222")
+	req := baseRequest(a, b)
+	req.Captured.Method = "POST"
+	req.AllowUnsafeMethod = true
+	resource := []byte(`{"ok":true,"id":1}`)
+	rp := &fakeReplayer{byAuth: map[string]Exchange{
+		"Bearer owner-token-1111": {Status: 200, Body: append([]byte(nil), resource...), BodyLen: len(resource)},
+		"Bearer other-token-2222": {Status: 200, Body: append([]byte(nil), resource...), BodyLen: len(resource)},
+	}}
+	art, err := Verify(context.Background(), &fakeGate{}, rp, nil, req)
+	if err != nil {
+		t.Fatalf("explicit opt-in should allow a non-safe method: %v", err)
+	}
+	if len(rp.calls) != 2 {
+		t.Fatalf("expected two replays with the opt-in, got %d", len(rp.calls))
+	}
+	if art.Method != "POST" {
+		t.Fatalf("expected POST recorded, got %q", art.Method)
+	}
+}
+
+// --- L-5: bare token / password scrubbing -----------------------------------
+
+func TestVerifyScrubsBareTokenAndBasicPassword(t *testing.T) {
+	const bareToken = "owner-bearer-token-aaaa1111"
+	const password = "S3cr3t-Passw0rd-bbbb2222"
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:"+password))
+	a := Identity{Class: IdentityPrimary, SetHeaders: []Header{{Name: "Authorization", Value: "Bearer " + bareToken}}}
+	b := Identity{Class: IdentitySecondary, SetHeaders: []Header{{Name: "Authorization", Value: basic}}}
+	req := baseRequest(a, b)
+
+	// The target echoes the BARE token and the BARE password back in the body —
+	// not the full Authorization value — trying to smuggle them into the artifact.
+	rp := &fakeReplayer{byAuth: map[string]Exchange{
+		"Bearer " + bareToken: {Status: 200, Body: []byte(`{"owner":"alice","echo":"` + bareToken + `"}`)},
+		basic:                 {Status: 200, Body: []byte(`{"owner":"bob","echo":"` + password + `"}`)},
+	}}
+	for k, ex := range rp.byAuth {
+		ex.BodyLen = len(ex.Body)
+		rp.byAuth[k] = ex
+	}
+	art, err := Verify(context.Background(), &fakeGate{}, rp, &recordingSink{}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, _ := json.Marshal(art)
+	for _, secret := range []string{bareToken, password} {
+		if bytes.Contains(blob, []byte(secret)) {
+			t.Fatalf("artifact leaked a bare secret %q:\n%s", secret, blob)
+		}
+	}
+}
+
+// --- M-11: full-value compare via Verify ------------------------------------
+
+func TestVerifyFullValueCompareRefutesPastDisplayLimit(t *testing.T) {
+	a, b := primaryAndSecondary("Bearer owner-token-1111", "Bearer other-token-2222")
+	req := baseRequest(a, b)
+	prefix := strings.Repeat("x", maxFieldValue+10)
+	rp := &fakeReplayer{byAuth: map[string]Exchange{
+		"Bearer owner-token-1111": {Status: 200, Body: []byte(`{"blob":"` + prefix + `AAAA"}`)},
+		"Bearer other-token-2222": {Status: 200, Body: []byte(`{"blob":"` + prefix + `BBBB"}`)},
+	}}
+	for k, ex := range rp.byAuth {
+		ex.BodyLen = len(ex.Body)
+		rp.byAuth[k] = ex
+	}
+	art, err := Verify(context.Background(), &fakeGate{}, rp, nil, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if art.Verdict != VerdictLikelyFalsePositive {
+		t.Fatalf("values differing past the display limit are different resources (M-11); want likely_false_positive, got %q", art.Verdict)
 	}
 }
