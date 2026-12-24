@@ -2,6 +2,7 @@ package authzdiff
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -28,7 +29,20 @@ func (g TargetGate) Allow(ctx context.Context, rawURL string) error {
 	}
 	// "WebFetch" is the tool whose input names its target exactly (see
 	// intercept.extractDeclared), so the gate reads the URL as the single target.
-	input := []byte(fmt.Sprintf(`{"url":%q}`, rawURL))
+	// The probe input MUST be valid JSON: a URL with unusual bytes encoded with
+	// Go's %q is not always valid JSON, the decode is ignored, no target is
+	// extracted, and "no unapproved targets" would read as APPROVED (M-12). Build
+	// it with json.Marshal so the gate sees the real URL.
+	input, err := json.Marshal(map[string]string{"url": rawURL})
+	if err != nil {
+		return fmt.Errorf("authzdiff: could not encode URL for the target gate: %w", err)
+	}
+	// Fail closed: a non-empty URL that yields no extractable target must be
+	// refused, not treated as approved — an empty target set means CheckTargets
+	// would pass the call unconditionally (M-12).
+	if strings.TrimSpace(rawURL) != "" && len(intercept.ExtractTargets("WebFetch", input)) == 0 {
+		return fmt.Errorf("target gate could not extract a target from the captured URL; refusing (fail-closed) rather than replaying an ungated request")
+	}
 	requests, res := g.Interceptor.CheckTargets(ctx, g.Scope, "WebFetch", input)
 	if res.Code != "" {
 		reason := res.Reason
@@ -100,16 +114,22 @@ func contentTypeOf(headers []traffic.ReplayHeader) string {
 
 // --- Sink adapter: corroboration on the verification gate -------------------
 
-// maxCorroborationNote bounds how much the appended corroboration adds to a
-// finding's verification_note, so repeated runs cannot grow the column without
-// bound.
-const maxCorroborationNote = 600
+// maxCorroborationNote bounds a single appended corroboration line, and
+// maxVerificationNote bounds the TOTAL verification_note column so repeated runs
+// cannot grow it without bound.
+const (
+	maxCorroborationNote = 600
+	maxVerificationNote  = 4000
+)
 
 // findingVerifier is the slice of *db.DB the sink needs. Declared as an interface
-// so the sink is unit-testable without a database.
+// so the sink is unit-testable without a database. AppendFindingVerificationNote
+// is a single atomic (row-locked, transactional) append that never touches
+// verification_status or poe_level and caps the column on a rune boundary — so a
+// concurrent run cannot clobber the note and a split UTF-8 character can never
+// reach the column.
 type findingVerifier interface {
-	FindingVerification(findingID int64) (status string, poe int, note string, err error)
-	SetFindingVerification(findingID int64, status string, poe int, note string) error
+	AppendFindingVerificationNote(findingID int64, line string, totalCap int) error
 }
 
 // VerificationNoteSink feeds the artifact to the verification gate as
@@ -122,26 +142,20 @@ type VerificationNoteSink struct {
 	DB findingVerifier
 }
 
-func (s VerificationNoteSink) RecordCorroboration(ctx context.Context, art *Artifact) error {
+func (s VerificationNoteSink) RecordCorroboration(_ context.Context, art *Artifact) error {
 	if s.DB == nil {
 		return fmt.Errorf("authzdiff: no finding store wired for corroboration")
 	}
-	status, poe, note, err := s.DB.FindingVerification(art.FindingID)
-	if err != nil {
-		return err
-	}
-	line := corroborationLine(art)
-	if note != "" {
-		note += "\n"
-	}
-	note += line
-	// Keep the status and poe EXACTLY as they were: corroboration never upgrades
-	// a finding's machine-checked verdict on its own.
-	return s.DB.SetFindingVerification(art.FindingID, status, poe, note)
+	// One atomic append: the DB row-locks the finding, appends the line and caps
+	// the column in a single transaction. verification_status and poe_level are
+	// never touched — corroboration never upgrades a finding's machine-checked
+	// verdict on its own — so a concurrent run cannot clobber the note either.
+	return s.DB.AppendFindingVerificationNote(art.FindingID, corroborationLine(art), maxVerificationNote)
 }
 
 // corroborationLine renders the one-line, redaction-safe corroboration note. The
-// Artifact is already scrubbed of secrets, so this only summarizes it.
+// Artifact is already scrubbed of secrets, so this only summarizes it. The line
+// is cut on a rune boundary so a multi-byte character is never split.
 func corroborationLine(art *Artifact) string {
 	signal := "non-corroborating"
 	if art.Corroborates {
@@ -149,8 +163,8 @@ func corroborationLine(art *Artifact) string {
 	}
 	line := fmt.Sprintf("authz-diff (I-18, L%d) %s: %s [%s vs %s] %s",
 		art.ProofLevel, signal, art.Verdict, art.IdentityA.Class, art.IdentityB.Class, art.Delta.Summary())
-	if len(line) > maxCorroborationNote {
-		line = line[:maxCorroborationNote] + "…"
+	if r := []rune(line); len(r) > maxCorroborationNote {
+		line = string(r[:maxCorroborationNote]) + "…"
 	}
 	return line
 }

@@ -148,6 +148,14 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"nested payload depth 2", `bash -c "sh -c 'nmap -p 80 x'"`},
 		{"nested payload depth 3", `bash -c "sh -c \"eval 'nmap -p 80 x'\""`},
 		{"bad nested payload does not block later call", `bash -c "if then"; nmap -p 80 x`},
+		// H-2 fail-closed: a present but unparsable command, or one whose payload
+		// nests beyond the depth limit, routes to deny/approval rather than
+		// slipping through — Bash would run the valid lines before a syntax error.
+		// (These used to be no-match; see TestH2_* for the dedicated coverage.)
+		{"unparsable single quote fails closed", "nmap 'unterminated"},
+		{"unparsable subst fails closed", "nmap $("},
+		{"nested payload depth 4 exceeds limit fails closed", `bash -c "sh -c \"bash -c 'eval \\\"nmap -p 80 x\\\"'\""`},
+		{"alias unparseable body fails closed", "alias scan='nmap \"unterminated'"},
 	}
 
 	for _, action := range []string{"deny", "ask"} {
@@ -192,7 +200,6 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"alias benign body", "alias ll='ls -la'"},
 		{"alias name lookup only", "alias nmap"},
 		{"alias print all", "alias -p"},
-		{"alias unparseable body not best-effort matched", "alias scan='nmap \"unterminated'"},
 		{"alias opaque body", "alias scan=\"$CMD\""},
 		{"trap benign handler", "trap 'echo done' EXIT"},
 		{"trap list mode", "trap -l"},
@@ -208,9 +215,6 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		{"busybox list mode", "busybox --list"},
 		{"eval opaque leading arg", "eval $CMD nmap"},
 		{"opaque command token", "$CMD -p 80 x"},
-		{"nested payload depth 4 exceeds limit", `bash -c "sh -c \"bash -c 'eval \\\"nmap -p 80 x\\\"'\""`},
-		{"unparsable single quote", "nmap 'unterminated"},
-		{"unparsable subst", "nmap $("},
 		{"empty command", ""},
 	}
 
@@ -224,9 +228,14 @@ func TestArgvDenyAndAskCompoundAndWrapped(t *testing.T) {
 		}
 	}
 
-	// Non-Bash tool never matches argv rules.
-	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_open", bashInput("nmap -p 80 x")); ok {
-		t.Errorf("non-Bash tool matched deny rule: %+v", dec)
+	// H-3: a deny/ask argv rule applies to every command-carrying tool, not only
+	// Bash (see TestH3_* for shell_open/Monitor/shell_send/ExecuteExtraTool).
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "shell_open", bashInput("nmap -p 80 x")); !ok || dec.Action != "deny" {
+		t.Errorf("shell_open did not match deny argv rule: got (%+v, %v)", dec, ok)
+	}
+	// A tool that carries no shell command is still never matched by an argv rule.
+	if dec, ok := matchSingleArgvRule("deny", `["nmap"]`, "WebFetch", []byte(`{"url":"https://nmap.example/"}`)); ok {
+		t.Errorf("non command-carrying tool matched argv rule: %+v", dec)
 	}
 }
 
@@ -294,22 +303,41 @@ func TestArgvAllowRemainsStrict(t *testing.T) {
 }
 
 func TestArgvCompoundMalformedInputDoesNotPanic(t *testing.T) {
-	inputs := [][]byte{
+	// A malformed envelope or an absent/empty command carries nothing to run, so
+	// no rule matches (for any action).
+	noCommand := [][]byte{
 		nil,
 		[]byte(``),
 		[]byte(`not json`),
 		[]byte(`{}`),
+		bashInput(``),
+	}
+	for _, action := range []string{"deny", "ask", "allow"} {
+		for _, in := range noCommand {
+			if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", in); ok {
+				t.Errorf("%s matched no-command input %q: %+v", action, string(in), dec)
+			}
+		}
+	}
+
+	// A present but unparsable command fails closed for deny/ask (H-2) — Bash
+	// runs the valid lines before a syntax error — while an allow rule stays
+	// strict (it never auto-allows an unparsable command).
+	unparsable := [][]byte{
 		bashInput(`nmap 'unterminated`),
 		bashInput(`nmap $(`),
 		bashInput(`if then fi; (( (`),
 		bashInput(`bash -c "unterminated`),
 		bashInput(`eval "((("`),
 	}
-	for _, action := range []string{"deny", "ask", "allow"} {
-		for _, in := range inputs {
-			if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", in); ok {
-				t.Errorf("%s matched malformed input %q: %+v", action, string(in), dec)
+	for _, in := range unparsable {
+		for _, action := range []string{"deny", "ask"} {
+			if dec, ok := matchSingleArgvRule(action, `["nmap"]`, "Bash", in); !ok || dec.Action != action {
+				t.Errorf("%s did not fail closed on unparsable input %q: got (%+v, %v)", action, string(in), dec, ok)
 			}
+		}
+		if dec, ok := matchSingleArgvRule("allow", `["nmap"]`, "Bash", in); ok {
+			t.Errorf("allow matched unparsable input %q: %+v", string(in), dec)
 		}
 	}
 }

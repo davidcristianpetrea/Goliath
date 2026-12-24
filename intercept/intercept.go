@@ -716,8 +716,9 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	if err != nil {
 		return storeUnreadableDecision(), true
 	}
+	decoded := decodedCommandText(input)
 	for _, r := range rules {
-		if ruleMatches(r, toolName, input) {
+		if ruleMatchesWith(r, toolName, input, decoded) {
 			msg := r.Message
 			if msg == "" {
 				msg = defaultMessage(r.Action, r.Name)
@@ -761,8 +762,9 @@ func (i *Interceptor) MatchBuiltin(toolName string, input []byte) (Decision, boo
 	if err != nil {
 		return storeUnreadableDecision(), true
 	}
+	decoded := decodedCommandText(input)
 	for _, r := range rules {
-		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatches(r, toolName, input) {
+		if r.Action != "deny" || !strings.HasPrefix(r.Name, builtinRulePrefix) || !ruleMatchesWith(r, toolName, input, decoded) {
 			continue
 		}
 		msg := r.Message
@@ -806,6 +808,13 @@ func (i *Interceptor) SetRulesForTest(rules []db.InterceptRule) {
 }
 
 func ruleMatches(r compiledRule, toolName string, input []byte) bool {
+	return ruleMatchesWith(r, toolName, input, decodedCommandText(input))
+}
+
+// ruleMatchesWith is ruleMatches with the decoded command text precomputed, so
+// a rule loop decodes the input once instead of once per rule. decoded is the
+// newline-joined decoded string values of the input (see decodedCommandText).
+func ruleMatchesWith(r compiledRule, toolName string, input []byte, decoded string) bool {
 	if r.bad {
 		return true
 	}
@@ -826,19 +835,26 @@ func ruleMatches(r compiledRule, toolName string, input []byte) bool {
 		}
 		return false
 	}
-	var subject string
 	switch r.MatchTarget {
 	case "tool_name":
-		subject = toolName
+		if r.MatchType == "regex" {
+			return r.re != nil && r.re.MatchString(toolName)
+		}
+		return strings.Contains(toolName, r.Pattern)
 	case "tool_input":
-		subject = string(input)
+		// H-1: match the decoded command text (the actual command the program
+		// receives), not only the raw JSON bytes, so a destructive command on
+		// line 2+ of a multi-line script — hidden behind a JSON "\n" escape — is
+		// caught. Match the raw bytes too so no rule that matched before stops
+		// matching (over-matching a deny is the fail-closed side).
+		raw := string(input)
+		if r.MatchType == "regex" {
+			return r.re != nil && (r.re.MatchString(decoded) || r.re.MatchString(raw))
+		}
+		return strings.Contains(decoded, r.Pattern) || strings.Contains(raw, r.Pattern)
 	default:
 		return false
 	}
-	if r.MatchType == "regex" {
-		return r.re != nil && r.re.MatchString(subject)
-	}
-	return strings.Contains(subject, r.Pattern)
 }
 
 func defaultMessage(action, name string) string {

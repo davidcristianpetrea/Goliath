@@ -156,10 +156,14 @@ func diffTestInputs(t *testing.T) (*fakeReplayer, authzdiff.Request) {
 	}
 	authA := idA.SetHeaders[0].Value
 	authB := idB.SetHeaders[0].Value
+	// identity_b obtains the SAME protected resource identity_a does — a true IDOR
+	// that corroborates the finding. The hostile target echoes identity_a's
+	// credential back in A's resource body, which B then also receives; it must be
+	// scrubbed from the artifact, note and trace.
+	resource := []byte(`{"owner":"alice","order":123,"echo":"` + authA + `"}`)
 	rp := &fakeReplayer{byAuth: map[string]authzdiff.Exchange{
-		// A hostile target even echoes each credential back in the body.
-		authA: {Status: 200, Body: []byte(`{"owner":"alice","echo":"` + authA + `"}`), BodyLen: 60},
-		authB: {Status: 403, Body: []byte(`{"error":"forbidden"}`), BodyLen: 21},
+		authA: {Status: 200, Body: append([]byte(nil), resource...), BodyLen: len(resource)},
+		authB: {Status: 200, Body: append([]byte(nil), resource...), BodyLen: len(resource)},
 	}}
 	req := authzdiff.Request{
 		FindingID: 42,

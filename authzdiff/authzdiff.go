@@ -27,6 +27,7 @@
 package authzdiff
 
 import (
+	"encoding/base64"
 	"net/http"
 	"strings"
 )
@@ -76,13 +77,48 @@ type Identity struct {
 	StripHeaders []string
 }
 
-// secretValues returns the identity's credential-bearing header values, used to
-// scrub them from stored artifacts and traces. An anonymous identity has none.
+// secretValues returns the identity's credential-bearing header values AND the
+// secrets derived from them — the bare token (the part after a "Bearer "/"Basic "
+// scheme) and, for HTTP Basic, the decoded password — so a response that echoes
+// the bare token or the password (not only the full Authorization value) is still
+// scrubbed from every stored artifact, field diff and trace (L-5). An anonymous
+// identity has none.
 func (id Identity) secretValues() []string {
-	out := make([]string, 0, len(id.SetHeaders))
+	var out []string
 	for _, h := range id.SetHeaders {
-		if v := strings.TrimSpace(h.Value); v != "" && isSensitiveHeader(h.Name) {
-			out = append(out, h.Value)
+		v := strings.TrimSpace(h.Value)
+		if v == "" || !isSensitiveHeader(h.Name) {
+			continue
+		}
+		out = append(out, h.Value)
+		out = append(out, derivedSecrets(h.Value)...)
+	}
+	return out
+}
+
+// derivedSecrets pulls the additional secret substrings out of a credential
+// header value: the bare token after an auth scheme, and (for Basic) the decoded
+// password. The full value is scrubbed by the caller; this adds the forms a
+// target might echo back without the surrounding scheme/base64.
+func derivedSecrets(headerValue string) []string {
+	headerValue = strings.TrimSpace(headerValue)
+	i := strings.IndexByte(headerValue, ' ')
+	if i <= 0 {
+		return nil
+	}
+	scheme := headerValue[:i]
+	token := strings.TrimSpace(headerValue[i+1:])
+	if token == "" {
+		return nil
+	}
+	out := []string{token}
+	if strings.EqualFold(scheme, "Basic") {
+		if dec, err := base64.StdEncoding.DecodeString(token); err == nil {
+			if j := strings.IndexByte(string(dec), ':'); j >= 0 {
+				if pw := strings.TrimSpace(string(dec[j+1:])); pw != "" {
+					out = append(out, pw)
+				}
+			}
 		}
 	}
 	return out

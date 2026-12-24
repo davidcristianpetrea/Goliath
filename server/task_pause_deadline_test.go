@@ -76,3 +76,59 @@ func TestPauseShiftsTaskDeadlineOnResume(t *testing.T) {
 		t.Fatalf("live handle deadline = %d, want the shifted %d", got, after.Unix())
 	}
 }
+
+// A paused task whose deadline has already elapsed must NOT be driven to the
+// timeout terminal state: the settle path has to no-op while the task is parked
+// and only settle against the credited deadline once it resumes (M-2). Before the
+// fix, settleTask would mark the paused task settling and overwrite its status to
+// timeout (including burning a final planner round) while it sat paused.
+func TestEngineDoesNotSettlePausedTask(t *testing.T) {
+	s, _, _ := trafficEvidenceServer(t)
+	m := s.m
+	pg := s.m.pg
+	e := s.engine
+
+	task, err := m.CreateTask("pause settle guard", "verify paused tasks are not settled", nil, 3600, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := strconv.ParseInt(task.ID, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteTask(id) })
+
+	// A running task whose deadline is already in the past (would settle immediately).
+	if _, err := m.StampTaskFirstRun(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pg.Exec(`UPDATE tasks SET status='running', deadline_at=now()-interval '5 minutes' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+
+	// Park it. ApplyTaskPause flips the DB-authoritative lifecycle Paused flag.
+	if err := m.ApplyTaskPause(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !e.taskPausedForSettle(task) {
+		t.Fatal("task should read as paused for settlement")
+	}
+
+	// Settlement must be a no-op while paused.
+	e.settleTask(t.Context(), task, false)
+
+	if e.isSettling(task.ID) {
+		t.Fatal("a paused task must not enter the settle sequence")
+	}
+	if st := m.TaskStatus(task.ID); st == "timeout" {
+		t.Fatalf("a paused task was settled to %q while parked", st)
+	}
+	var paused bool
+	var status string
+	if err := pg.QueryRow(`SELECT paused, status FROM tasks WHERE id=$1`, id).Scan(&paused, &status); err != nil {
+		t.Fatal(err)
+	}
+	if !paused || status == "timeout" {
+		t.Fatalf("DB row changed while paused: paused=%v status=%q", paused, status)
+	}
+}

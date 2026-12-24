@@ -107,12 +107,22 @@ first-class verification primitive for it.
   (`traffic.Replay`, `ProxyReplayer`) — the same capture path the retester uses —
   and only after the **target gate** approves the URL (`TargetGate` →
   `intercept.CheckTargets`). An out-of-scope, blocked or unpinned target is
-  refused and never dialed.
-- **Compare.** `Analyze` computes the authorization delta — status code, response
-  length, and the decisive differing JSON body fields. A genuine privilege delta
-  → `corroborates`; both identities receiving the same protected resource →
-  `likely_false_positive` (non-corroborating); nothing to compare (a blocked
-  replay, or both identities denied) → `inconclusive`.
+  refused and never dialed. Only **safe methods** (GET/HEAD) are replayed by
+  default: a state-changing method is refused unless the operator explicitly opts
+  in, because `diff_identity` replays the captured request once per identity and a
+  POST/PUT/PATCH/DELETE would change target state twice.
+- **Compare.** `Analyze` compares what identity_a (the authorized identity) and
+  identity_b (the second identity) each receive. The finding is **`corroborates`**
+  when identity_b obtains substantially the **same successful protected resource**
+  as identity_a (both 2xx with a matching decisive body — B reached A's resource,
+  a real IDOR; this unifies the anonymous case: anonymous obtaining the resource
+  corroborates). It is **`likely_false_positive`** (refuted) when identity_b is
+  **denied or receives a materially different result** (401/403/404, or a
+  different resource body) — access control is working. It is **`inconclusive`**
+  when there is nothing to compare: identity_a itself did not obtain the resource,
+  a replay was blocked, or a decisive body is empty. The equality decision
+  compares the **full** field values; values are only shortened for display in the
+  note.
 - **Artifact & gate.** The result is a redacted **L3 artifact** bound to the
   finding, carrying **no** secondary credentials (identity secrets appear only as
   header names and are scrubbed from every field diff and trace, even if a target

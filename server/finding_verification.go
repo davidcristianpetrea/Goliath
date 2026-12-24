@@ -242,16 +242,18 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 		}
 		var cand agent.TriageCandidate
 		cand.FindingID = findingID
-		if f, err := s.m.pg.GetFinding(findingID); err == nil && f != nil {
-			fpIn.Name = f.Name
-			fpIn.VulnClass = f.VulnClass
-			fpIn.Severity = f.Severity
-			fpIn.Summary = f.Summary
-			cand.Name = f.Name
-			cand.VulnClass = f.VulnClass
-			cand.Severity = f.Severity
-			cand.Summary = f.Summary
+		f, ferr := s.m.pg.GetFinding(findingID)
+		if status, note, ok := findingReadFailClosed(f, ferr, "the false-positive gate"); !ok {
+			return status, note
 		}
+		fpIn.Name = f.Name
+		fpIn.VulnClass = f.VulnClass
+		fpIn.Severity = f.Severity
+		fpIn.Summary = f.Summary
+		cand.Name = f.Name
+		cand.VulnClass = f.VulnClass
+		cand.Severity = f.Severity
+		cand.Summary = f.Summary
 		if fp := agent.AssessFalsePositiveRisk(fpIn); fp.Downgrade {
 			metrics.FPGuard("downgrade")
 			return db.VerificationUnverified, "FP guard: " + strings.Join(fp.Reasons, "; ")
@@ -274,11 +276,29 @@ func (s *Server) assessFindingVerification(ctx context.Context, findingID int64,
 	// span may have fed the finding. Over-blocking fails toward human review,
 	// which is the safe side; the detector's curated signature set bounds the FPs.
 	if s.m != nil && s.m.pg != nil {
-		if f, err := s.m.pg.GetFinding(findingID); err == nil && f != nil && f.TaskID != nil && injection.Tainted(*f.TaskID) {
+		f, ferr := s.m.pg.GetFinding(findingID)
+		if status, note, ok := findingReadFailClosed(f, ferr, "the prompt-injection taint check"); !ok {
+			return status, note
+		}
+		if f.TaskID != nil && injection.Tainted(*f.TaskID) {
 			return db.VerificationBlocked, "prompt-injection signature detected in this task's untrusted input (I-16); needs human review before this finding can be trusted"
 		}
 	}
 	return db.VerificationVerified, ""
+}
+
+// findingReadFailClosed converts a GetFinding result into a fail-closed guard for
+// the final verification gates. When the finding's own row cannot be read — a read
+// error, or the row having vanished — verification must never fall through to
+// "verified"; it returns not_assessed (needs human review) so a transient DB fault
+// can never promote a should-be-blocked finding to verified (M-4). ok=true means
+// the metadata is present and safe to use. gate names the caller for the note.
+func findingReadFailClosed(f *db.DBFinding, err error, gate string) (status, note string, ok bool) {
+	if err != nil || f == nil {
+		return db.VerificationNotAssessed,
+			"finding row unavailable for " + gate + " (read error); needs human review before this finding can be trusted", false
+	}
+	return "", "", true
 }
 
 type fpReviewer interface {

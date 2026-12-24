@@ -175,6 +175,7 @@ type workExecution struct {
 	cancel context.CancelCauseFunc
 	done   chan error
 	action string // user action: pause | cancel
+	token  string // the intent claim token this run owns (for diagnostics)
 }
 
 // nextPlannerRound returns the next planner round number for a task (1-based).
@@ -394,6 +395,11 @@ func (e *Engine) Resume(t *Task) {
 		return
 	}
 	e.paused.Delete(t.ID)
+	// The admission that ends the pause credits the paused interval back onto
+	// deadline_at (manager.ApplyTaskAdmission). Drop the engine's cached deadline
+	// so the coordinator re-reads the credited value instead of settling early /
+	// late off a stale snapshot (M-2).
+	e.deadline.Delete(t.ID)
 	t.Notify()
 }
 
@@ -473,30 +479,44 @@ func NewEngine(m *Manager) *Engine {
 		runtimes: map[string]*taskRuntime{}}
 }
 
-// registerWork records the cancel for the work currently running intentID.
-func (e *Engine) registerWork(intentID int64, cancel context.CancelCauseFunc) {
+// registerWork records the cancel for the work currently running intentID and
+// returns the run handle. The handle identity — not the intent id alone — keys the
+// live-run map: if this worker's claim later expires and a successor re-claims the
+// same intent, the successor installs its OWN handle, so this worker can still
+// recognise (and refuse to clobber) the successor's run at detach time (M-3).
+func (e *Engine) registerWork(intentID int64, token string, cancel context.CancelCauseFunc) *workExecution {
+	run := &workExecution{cancel: cancel, done: make(chan error, 1), token: token}
 	e.workMu.Lock()
-	e.work[intentID] = &workExecution{cancel: cancel, done: make(chan error, 1)}
+	e.work[intentID] = run
 	e.workMu.Unlock()
+	return run
 }
 
-// detachWork removes the live control handle once Execute has returned. complete
-// must be called after the final intent state write so a waiting cancel handler can
-// safely delete the worker's blackboard output without racing a late write.
-func (e *Engine) detachWork(intentID int64) (action string, complete func(error)) {
+// detachWork removes the live control handle once Execute has returned. It only
+// detaches the caller's OWN run: if the intent was re-claimed by a successor after
+// this worker's claim expired, the map holds the successor's handle and must be
+// left untouched — otherwise a stale worker would cancel its replacement's run and
+// release its lease, settling the live run as stopped (M-3). complete must be
+// called after the final intent state write so a waiting cancel handler can safely
+// delete the worker's blackboard output without racing a late write.
+func (e *Engine) detachWork(intentID int64, run *workExecution) (action string, complete func(error)) {
+	if run == nil {
+		return "", func(error) {}
+	}
 	e.workMu.Lock()
-	run := e.work[intentID]
-	if run != nil {
+	mine := e.work[intentID] == run
+	if mine {
 		delete(e.work, intentID)
 		action = run.action
-		run.cancel(agent.AbortWorkFinished) // release resources (no-op if already cancelled)
 	}
 	e.workMu.Unlock()
-	e.steerMu.Lock()
-	delete(e.steerBox, intentID) // drop any undelivered steering for a finished work
-	e.steerMu.Unlock()
-	if run == nil {
-		return action, func(error) {}
+	// Cancel only our own context (a no-op if already cancelled). A successor's run
+	// has its own cancel and is never touched here.
+	run.cancel(agent.AbortWorkFinished)
+	if mine {
+		e.steerMu.Lock()
+		delete(e.steerBox, intentID) // drop any undelivered steering for a finished work
+		e.steerMu.Unlock()
 	}
 	return action, func(err error) { run.done <- err }
 }
@@ -1322,7 +1342,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		}
 		return true
 	}
-	e.registerWork(intent.ID, workCancel)
+	run := e.registerWork(intent.ID, token, workCancel)
 	stopHeartbeat := startClaimHeartbeat(t.Store, db.IntentClaimHeartbeatInterval, name, intent.ID, token, workCancel)
 	// wrap the guard hooks so steer_work can inject a mid-run course-correction
 	// for THIS intent (drained before the worker's next tool call).
@@ -1406,7 +1426,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// work would be wrongly marked stopped.
 	workCause := context.Cause(workCtx)
 	killed := workCtx.Err() != nil && ectx.Err() == nil
-	action, completeWork := e.detachWork(intent.ID)
+	action, completeWork := e.detachWork(intent.ID, run)
 	// A caller may stop waiting and release its in-memory reservation before the
 	// agent honors cancellation. The named context cause remains authoritative and
 	// still settles the stopped run into a recoverable state.

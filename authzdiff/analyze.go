@@ -12,15 +12,17 @@ import (
 type Verdict string
 
 const (
-	// VerdictCorroborates: a genuine privilege delta between the two identities
-	// was observed — the access-control finding is corroborated.
+	// VerdictCorroborates: identity_b (the second identity) obtained the SAME
+	// successful protected resource as identity_a (the authorized identity) — B
+	// reached A's resource, so the access-control / IDOR finding is corroborated.
 	VerdictCorroborates Verdict = "corroborates"
-	// VerdictLikelyFalsePositive: no delta — both identities received the same
-	// protected resource, which does not corroborate an access-control finding.
+	// VerdictLikelyFalsePositive: identity_b was denied or received a materially
+	// different result (a different status, or a different resource body) — access
+	// control is working, so the IDOR finding is refuted (likely a false positive).
 	VerdictLikelyFalsePositive Verdict = "likely_false_positive"
-	// VerdictInconclusive: the comparison could not decide (a replay was blocked
-	// or failed, or neither identity reached a resource so there is nothing to
-	// compare).
+	// VerdictInconclusive: there is not enough to compare — identity_a itself did
+	// not obtain the resource, a replay was blocked or failed, or a decisive body
+	// was empty, so whether B reached A's resource cannot be decided.
 	VerdictInconclusive Verdict = "inconclusive"
 )
 
@@ -55,48 +57,60 @@ const (
 	maxFieldValue = 120
 )
 
-// Analyze compares identity A's replay (expected-authorized) with identity B's
-// replay and returns the privilege delta plus the corroboration verdict.
+// Analyze compares identity A's replay (the authorized identity) with identity
+// B's replay (the second identity) and returns the access-control delta plus the
+// corroboration verdict.
 //
-// The rule (I-18): a privilege-meaningful delta corroborates the finding; two
-// identities receiving the same protected resource is a likely-false-positive;
-// a case with nothing to compare is inconclusive. Analyze is pure: it performs
-// no I/O, holds no secrets, and the Delta it returns is safe to persist after
-// the caller scrubs identity secrets from the summarized field values.
+// The rule (I-18): an IDOR / BAC finding is corroborated when the SECOND identity
+// obtains the protected resource it should not — i.e. identity_b receives
+// substantially the same successful resource as identity_a (B reached A's
+// resource). If identity_b is instead denied or gets a materially different
+// result, access control is working and the finding is refuted
+// (likely_false_positive). If identity_a itself did not obtain the resource (or a
+// decisive body is empty), there is nothing to compare — inconclusive.
+//
+// Analyze is pure: it performs no I/O, holds no secrets, and the Delta it returns
+// is safe to persist after the caller scrubs identity secrets from the summarized
+// field values.
 func Analyze(a, b Exchange) (Delta, Verdict, string) {
 	d := Delta{StatusA: a.Status, StatusB: b.Status, LenA: a.BodyLen, LenB: b.BodyLen}
 
 	aOK, bOK := statusOK(a.Status), statusOK(b.Status)
 
-	// Neither identity reached a resource: both were denied/errored. There is no
-	// privilege delta to prove and no resource was exposed — inconclusive.
-	if !aOK && !bOK {
+	// identity_a (the authorized identity) did not obtain the resource: there is no
+	// successful protected resource to test identity_b against — nothing to compare.
+	if !aOK {
 		d.BodiesEqual = bytes.Equal(a.Body, b.Body)
 		return d, VerdictInconclusive,
-			fmt.Sprintf("neither identity reached the resource (status %d vs %d); no privilege delta observable", a.Status, b.Status)
+			fmt.Sprintf("identity_a (authorized) did not obtain the resource (status_a=%d, status_b=%d); nothing to compare — inconclusive", a.Status, b.Status)
 	}
 
-	// Exactly one identity was granted: the clearest privilege delta.
-	if aOK != bOK {
+	// identity_a obtained the resource but identity_b was denied / errored: access
+	// control is working — identity_b did NOT reach the protected resource.
+	if !bOK {
 		d.BodiesEqual = false
-		granted, denied := a.Status, b.Status
-		if bOK {
-			granted, denied = b.Status, a.Status
-		}
-		return d, VerdictCorroborates,
-			fmt.Sprintf("privilege delta: one identity granted (%d), the other denied (%d)", granted, denied)
+		return d, VerdictLikelyFalsePositive,
+			fmt.Sprintf("identity_a obtained the protected resource (status_a=%d) but identity_b was denied (status_b=%d); access control is working — not an IDOR (likely false positive)", a.Status, b.Status)
 	}
 
-	// Both identities were granted (2xx). Compare the resource they received.
+	// Both identities were granted (2xx). The finding is corroborated only when
+	// identity_b received substantially the SAME protected resource as identity_a.
+	// A decisive comparison needs a non-empty body on both sides.
+	if len(bytes.TrimSpace(a.Body)) == 0 || len(bytes.TrimSpace(b.Body)) == 0 {
+		d.BodiesEqual = bytes.Equal(a.Body, b.Body)
+		return d, VerdictInconclusive,
+			fmt.Sprintf("both identities returned 2xx (status_a=%d, status_b=%d) but a decisive body is empty; cannot decide whether identity_b obtained identity_a's resource — inconclusive", a.Status, b.Status)
+	}
+
 	equal, fields := compareBodies(a, b)
 	d.BodiesEqual = equal
 	d.BodyFields = fields
 	if equal {
-		return d, VerdictLikelyFalsePositive,
-			"both identities received the same protected resource; no privilege delta (likely false positive)"
+		return d, VerdictCorroborates,
+			fmt.Sprintf("identity_b obtained the same protected resource as identity_a (status_a=%d, status_b=%d, matching body); B accessed A's resource — the access-control finding is corroborated", a.Status, b.Status)
 	}
-	return d, VerdictCorroborates,
-		fmt.Sprintf("privilege delta: both identities were granted but the resource differs (%d vs %d bytes, %d differing field(s))", a.BodyLen, b.BodyLen, len(fields))
+	return d, VerdictLikelyFalsePositive,
+		fmt.Sprintf("both identities were granted (status_a=%d, status_b=%d) but received materially different resources (%d differing field(s)); identity_b did not obtain identity_a's resource — access control is working (likely false positive)", a.Status, b.Status, len(fields))
 }
 
 // compareBodies reports whether two response bodies are substantially identical
@@ -198,8 +212,11 @@ func diffJSON(path string, a, b any, out *[]FieldDiff) {
 }
 
 func scalarEqual(a, b any) bool {
-	// json.Number compares by its string form; other scalars by value.
-	return summarize(a) == summarize(b) && fmt.Sprintf("%T", a) == fmt.Sprintf("%T", b)
+	// The equality decision compares the FULL rendered values, never the truncated
+	// display form: two strings that differ only after the display limit are
+	// different resources and must not be judged equal (M-11). json.Number compares
+	// by its string form; other scalars by value.
+	return renderValue(a, false) == renderValue(b, false) && fmt.Sprintf("%T", a) == fmt.Sprintf("%T", b)
 }
 
 func appendDiff(out *[]FieldDiff, path string, a, b any) {
@@ -219,10 +236,19 @@ func joinPath(base, key string) string {
 	return base + "." + key
 }
 
-// summarize renders a JSON value as a short, truncated string for a field diff.
-// It never emits a value longer than maxFieldValue runes, so a large field can
-// not bloat (or leak) the artifact.
+// summarize renders a JSON value as a short, truncated string for a field diff
+// (DISPLAY only). It never emits a value longer than maxFieldValue runes, so a
+// large field can not bloat (or leak) the artifact. The equality decision uses
+// renderValue(v, false) — the FULL value — never this truncated form (M-11).
 func summarize(v any) string {
+	return renderValue(v, true)
+}
+
+// renderValue renders a JSON scalar/value to a string. With truncate=true the
+// string is capped at maxFieldValue runes (for display); with truncate=false the
+// full value is returned (for the equality decision). Container values collapse
+// to a bounded shape summary either way.
+func renderValue(v any, truncate bool) string {
 	var s string
 	switch t := v.(type) {
 	case nil:
@@ -230,7 +256,7 @@ func summarize(v any) string {
 	case string:
 		s = t
 	case json.Number:
-		s = t.String()
+		return t.String()
 	case bool:
 		if t {
 			return "true"
@@ -243,9 +269,11 @@ func summarize(v any) string {
 	default:
 		s = fmt.Sprintf("%v", t)
 	}
-	r := []rune(s)
-	if len(r) > maxFieldValue {
-		return string(r[:maxFieldValue]) + "…"
+	if truncate {
+		r := []rune(s)
+		if len(r) > maxFieldValue {
+			return string(r[:maxFieldValue]) + "…"
+		}
 	}
 	return s
 }

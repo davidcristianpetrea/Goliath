@@ -148,10 +148,15 @@ func isMutatingHTTPMethod(method string) bool {
 	}
 }
 
-// ClassifyHTTPAction extracts target hosts and whether the action performs a
-// mutating HTTP request across WebFetch, Bash/shell tools, and custom tools
-// (including runScriptTool).
-func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool) {
+// ClassifyHTTPAction extracts target hosts and classifies an action across
+// WebFetch, Bash/shell tools, and custom tools (including runScriptTool). It
+// returns whether the action performs a mutating HTTP request and whether it
+// issues an HTTP request at all (a captured GET vs merely naming a URL). The
+// request classification is argv-based for command-carrying tools, so combined
+// or quoted curl flags, --json, uploads and line continuations are read
+// correctly; the raw-text regex matchers remain as a fallback (script bodies,
+// raw request literals, and commands that fail to parse).
+func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText string, explicitMethod string) (hosts []string, mutating bool, requested bool) {
 	seen := map[string]bool{}
 	addHost := func(h string) {
 		h = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
@@ -181,30 +186,75 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 	}
 
 	if explicitMethod != "" {
-		mutating = isMutatingHTTPMethod(explicitMethod)
-		return hosts, mutating
+		// An explicit method (a custom HTTP tool declares one) is itself an HTTP
+		// request.
+		return hosts, isMutatingHTTPMethod(explicitMethod), true
 	}
 
-	switch toolName {
-	case "WebFetch":
+	if toolName == "WebFetch" {
 		var in struct {
 			Method string `json:"method"`
 		}
 		_ = json.Unmarshal(input, &in)
-		mutating = isMutatingHTTPMethod(in.Method)
-	default:
-		text := renderedText
-		if text == "" && len(input) > 0 {
+		return hosts, isMutatingHTTPMethod(in.Method), true
+	}
+
+	command, carries := toolCommand(toolName, input)
+	if carries {
+		if strings.TrimSpace(command) == "" && renderedText != "" {
+			command = renderedText // the command may be supplied as rendered text
+		}
+		// A command-carrying tool issues a request only when its argv runs an
+		// HTTP client; merely naming a URL (echo, grep, a filename) does not.
+		argReq, argMut := commandHTTPClass(command)
+		requested = argReq
+		mutating = argMut
+		text := command
+		if text == "" {
 			text = string(input)
 		}
-		mutating = mutatingMethodFlagRe.MatchString(text) ||
-			mutatingBodyFlagRe.MatchString(text) ||
-			mutatingWgetMethodRe.MatchString(text) ||
-			mutatingWgetBodyRe.MatchString(text) ||
-			rawHTTPRequestRe.MatchString(text) ||
-			mutatingScriptCallRe.MatchString(text)
+		switch {
+		case !argReq:
+			// No recognized client in the argv (a script body, a raw request
+			// literal, or an unparsable command): fall back to the full raw-text
+			// matchers.
+			if regexMutating(text) {
+				mutating = true
+				requested = true
+			}
+		case !argMut:
+			// argv recognized a read-only client (curl -G/-I, a plain GET). Its
+			// verdict is authoritative over the coarse curl/wget flag regexes
+			// (which would mis-fire on, e.g., "curl -G -d"); only a separate raw
+			// request literal or script HTTP call argv cannot see can still bump
+			// this to mutating.
+			if rawHTTPRequestRe.MatchString(text) || mutatingScriptCallRe.MatchString(text) {
+				mutating = true
+			}
+		}
+		return hosts, mutating, requested
 	}
-	return hosts, mutating
+
+	// Non command-carrying tool (custom tool, MCP, script tool): naming a target
+	// is the request. Mutation is detected by the raw-text matchers.
+	text := renderedText
+	if text == "" && len(input) > 0 {
+		text = string(input)
+	}
+	mutating = regexMutating(text)
+	requested = len(hosts) > 0 || mutating
+	return hosts, mutating, requested
+}
+
+// regexMutating reports whether text matches any raw-text mutating-request form
+// (curl/wget flags, raw HTTP request literal, or a script HTTP client call).
+func regexMutating(text string) bool {
+	return mutatingMethodFlagRe.MatchString(text) ||
+		mutatingBodyFlagRe.MatchString(text) ||
+		mutatingWgetMethodRe.MatchString(text) ||
+		mutatingWgetBodyRe.MatchString(text) ||
+		rawHTTPRequestRe.MatchString(text) ||
+		mutatingScriptCallRe.MatchString(text)
 }
 
 // CheckStatefulTool enforces the pre-mutation baseline gate and per-(task, host)
@@ -215,9 +265,15 @@ func CheckStatefulTool(ctx context.Context, toolName string, input json.RawMessa
 	if g == nil || !ok {
 		return nil
 	}
-	hosts, mutating := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
-	if len(hosts) == 0 || !mutating {
+	hosts, mutating, _ := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
+	if !mutating {
 		return nil
+	}
+	if len(hosts) == 0 {
+		// A mutating request whose host could not be extracted is refused rather
+		// than allowed by default: the baseline/lease invariants cannot be
+		// enforced on an unknown host (H-4, fail-closed).
+		return fmt.Errorf("mutating HTTP request with no resolvable host: refuse to mutate an unknown host; name the target host or URL explicitly in the call")
 	}
 	for _, h := range hosts {
 		if !g.HasBaseline(actor.TaskID, h) {
@@ -240,8 +296,11 @@ func RecordStatefulReadOnly(ctx context.Context, toolName string, input json.Raw
 	if g == nil || !ok {
 		return
 	}
-	hosts, mutating := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
-	if mutating || len(hosts) == 0 {
+	hosts, mutating, requested := ClassifyHTTPAction(toolName, input, renderedText, explicitMethod)
+	// Record a baseline only from a captured read-only request (an actual GET),
+	// not merely because a URL was named (H-4): a bare mention would otherwise
+	// unlock later mutations on that host.
+	if mutating || !requested || len(hosts) == 0 {
 		return
 	}
 	for _, h := range hosts {

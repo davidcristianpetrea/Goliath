@@ -97,6 +97,17 @@ func (e *Engine) taskDeadline(t *Task) int64 {
 	return 0
 }
 
+// taskPausedForSettle reports whether a task is currently parked and so must not
+// be settled by the timeout path. It checks both the engine's in-memory pause flag
+// and the DB-authoritative lifecycle snapshot, so a task paused before this process
+// started (reloaded on restart) is still protected (M-2).
+func (e *Engine) taskPausedForSettle(t *Task) bool {
+	if t == nil {
+		return false
+	}
+	return e.IsPaused(t.ID) || t.lifecycleSnapshot().Paused
+}
+
 // resetTimeoutRevival clears only the per-run timeout state after PostgreSQL has
 // atomically committed timeout -> running and reset first_run_at/deadline_at. The
 // configured TimeoutSeconds remains on Task, so the next real Planner/Worker run
@@ -215,6 +226,15 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 			}
 			continue
 		}
+		// A paused task's timeout budget is frozen (paused_at credits it back on
+		// resume). Never settle while parked — keep looping so the coordinator
+		// survives the pause and settles against the credited deadline afterwards (M-2).
+		if e.taskPausedForSettle(t) {
+			if sleepCtx(ctx, deadlinePollInterval) {
+				return
+			}
+			continue
+		}
 		e.settleTask(ctx, t, false)
 		return
 	}
@@ -224,6 +244,13 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 // task run budget is exhausted (budget.go) instead of the deadline: same sequence,
 // the final round carries the budget wrap-up words.
 func (e *Engine) settleTask(ctx context.Context, t *Task, budget bool) {
+	// Defence in depth for the coordinator's pre-settle check: a paused task must
+	// never be driven to a terminal state (its budget is frozen while parked). Check
+	// before markSettling so the settling flag is not left set on a task that will
+	// run again after resume (M-2).
+	if e.taskPausedForSettle(t) {
+		return
+	}
 	if !e.markSettling(t.ID) {
 		return
 	}
