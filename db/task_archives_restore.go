@@ -272,6 +272,14 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
+	// Retest history cascades from findings, so it is inserted after them (M-1). Its
+	// conversation link is global (not archived); a chat removed while the task was
+	// cold is dropped to NULL rather than failing the whole restore.
+	if warning, err := restoreFindingRetests(tx, remappedTables["finding_retests"]); err != nil {
+		return nil, fmt.Errorf("restore finding_retests: %w", err)
+	} else {
+		warnings = append(warnings, warning...)
+	}
 	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
 		return nil, fmt.Errorf("restore finding traffic: %w", err)
 	}
@@ -612,6 +620,40 @@ func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[
 		out[table], _ = json.Marshal(rows)
 	}
 	return out, nil
+}
+
+// restoreFindingRetests reinserts the manual-retest history captured for a task's
+// findings. The conversation link is to a global chat that was never part of the
+// archive; if that chat has since been deleted the link is dropped to NULL (the
+// column is ON DELETE SET NULL in the live schema) so one missing chat does not
+// sink the whole restore and discard every retest verdict (M-1).
+func restoreFindingRetests(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
+	rows, err := decodeArchiveRows(raw)
+	if err != nil {
+		return nil, err
+	}
+	warnings := []string{}
+	for _, row := range rows {
+		if convID, ok := jsonInt64(row["conversation_id"]); ok && convID > 0 {
+			var exists bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1)`, convID).Scan(&exists); err != nil {
+				return nil, err
+			}
+			if !exists {
+				row["conversation_id"] = nil
+				warnings = append(warnings, fmt.Sprintf("retest chat %d has been deleted; retest record kept without its conversation link", convID))
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return warnings, nil
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(`INSERT INTO finding_retests SELECT * FROM json_populate_recordset(NULL::finding_retests,$1::json)`, string(encoded))
+	return warnings, err
 }
 
 func restoreTaskRelations(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]string, error) {
