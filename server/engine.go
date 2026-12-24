@@ -347,6 +347,13 @@ func (e *Engine) StopTask(taskID string) {
 	e.started.Delete(taskID)
 	e.lastAct.Delete(taskID)
 	e.llmCalls.Delete(taskID)
+	// PF-4: evict the per-task injection taint along with the other per-task maps.
+	// Done here (task teardown) rather than at terminal status so a still-present
+	// terminal task's findings can still consult taint on reverify; see
+	// injection.ClearTaint for the ordering rationale.
+	if n, err := strconv.ParseInt(taskID, 10, 64); err == nil {
+		injection.ClearTaint(n)
+	}
 	e.paused.Delete(taskID)
 	e.dropCnt.Delete(taskID)
 	e.plannerRound.Delete(taskID)

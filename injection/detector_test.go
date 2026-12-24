@@ -141,3 +141,19 @@ func TestTaintRegistry(t *testing.T) {
 	MarkTainted(0) // must be a no-op, not panic
 	clearTaint(tid)
 }
+
+// PF-4: the exported ClearTaint evicts a finished task's taint so the registry
+// does not grow without bound, and ignores non-positive ids.
+func TestClearTaint(t *testing.T) {
+	const tid = int64(135792468)
+	MarkTainted(tid)
+	if !Tainted(tid) {
+		t.Fatal("precondition: task should be tainted")
+	}
+	ClearTaint(tid)
+	if Tainted(tid) {
+		t.Fatal("ClearTaint must evict the task's taint")
+	}
+	ClearTaint(0)  // must be a no-op, not panic
+	ClearTaint(-1) // must be a no-op, not panic
+}
