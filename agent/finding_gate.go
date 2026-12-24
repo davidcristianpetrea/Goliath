@@ -10,6 +10,15 @@ import (
 
 var reFindingURL = regexp.MustCompile(`https?://[^\s<>"'\)\]]+`)
 
+// findingScopeStore is the subset of *db.AssetStore the scope gate reads. It is an
+// interface only so the fail-closed error paths can be unit-tested without a live
+// datastore; *db.AssetStore satisfies it in production.
+type findingScopeStore interface {
+	ListAssetInterceptRules() ([]db.AssetInterceptRule, error)
+	TaskInterceptRulesSplit(taskID int64) (block, allow []db.AssetInterceptRule, err error)
+	GetByIDs(ids []int64) ([]*db.Asset, error)
+}
+
 // checkFindingScopeGate enforces global + task-level asset intercept/allow rules
 // on report_finding so findings against blocked or out-of-scope hosts are rejected
 // before entering the findings table. Returns empty string when allowed.
@@ -17,16 +26,22 @@ func (t *ToolSet) checkFindingScopeGate(input db.RecordFindingInput) string {
 	if t == nil || t.as == nil || t.taskID <= 0 {
 		return ""
 	}
+	return evalFindingScopeGate(t.as, t.taskID, input)
+}
+
+// evalFindingScopeGate holds the gate logic, parameterised over the store so the
+// fail-closed branches are testable.
+func evalFindingScopeGate(as findingScopeStore, taskID int64, input db.RecordFindingInput) string {
 	// Fail closed: a rule-load error must not evaluate as an empty rule set
 	// (= allow all) and silently drop the task's allow-list. Mirrors insertAssets
 	// and CheckAssetsIntercept, which refuse on the same two reads. A rejected
 	// report_finding is recoverable (the agent re-calls once the datastore
 	// recovers); a silent out-of-scope submission is the mission's hardest penalty.
-	blockRules, err := t.as.ListAssetInterceptRules()
+	blockRules, err := as.ListAssetInterceptRules()
 	if err != nil {
 		return "scope gate unavailable: could not read global interception rules; not registering to avoid an out-of-scope submission"
 	}
-	tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID)
+	tb, ta, err := as.TaskInterceptRulesSplit(taskID)
 	if err != nil {
 		return "scope gate unavailable: could not read task interception/allow rules; not registering to avoid an out-of-scope submission"
 	}
@@ -36,16 +51,24 @@ func (t *ToolSet) checkFindingScopeGate(input db.RecordFindingInput) string {
 		return ""
 	}
 
+	// Bound-asset resolution is fail-closed, mirroring the rule-load reads above: a
+	// GetByIDs error must not silently fall through to the URL-text fallback (which
+	// allows a finding with no http(s) URL even while block/allow rules exist). A
+	// transient datastore error thus rejects — recoverable on re-call — rather than
+	// letting a possibly out-of-scope finding register. The URL-text fallback runs
+	// only when AssetIDs is empty (the genuine no-bound-asset case).
 	if len(input.AssetIDs) > 0 {
-		if assets, err := t.as.GetByIDs(input.AssetIDs); err == nil && len(assets) > 0 {
-			for _, a := range assets {
-				domains, ips, urls := assetInterceptCandidatesFromAsset(a)
-				if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
-					return "finding targets blocked/out-of-scope asset: " + d.Reason
-				}
-			}
-			return ""
+		assets, err := as.GetByIDs(input.AssetIDs)
+		if err != nil {
+			return "scope gate unavailable: could not resolve finding assets; not registering to avoid an out-of-scope submission"
 		}
+		for _, a := range assets {
+			domains, ips, urls := assetInterceptCandidatesFromAsset(a)
+			if d := db.EvaluateAssetGate(blockRules, allowRules, domains, ips, urls); !d.Allowed {
+				return "finding targets blocked/out-of-scope asset: " + d.Reason
+			}
+		}
+		return ""
 	}
 
 	// Fallback when no AssetIDs were passed: check explicit http(s) URLs in

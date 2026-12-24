@@ -123,6 +123,18 @@ func (g *StatefulTargetGuard) ReleaseIntent(taskID string, intentID int64) {
 var (
 	mutatingMethodFlagRe = regexp.MustCompile(`(?i)(?:^|\s)(?:-X|--request)\s*=*\s*["']?(POST|PUT|PATCH|DELETE)\b`)
 	mutatingBodyFlagRe   = regexp.MustCompile(`(?i)(?:^|\s)(?:-d|--data|--data-raw|--data-binary|--data-urlencode|-F|--form)(?:\s|=)`)
+	// wget/wget2 mutation forms, which the curl-only matchers above miss:
+	// --method=POST|PUT|PATCH|DELETE (space or '=' separated) and the body flags
+	// --post-data/--post-file (wget) and --body-data/--body-file (wget2). A body read
+	// from --post-file/--body-file is a source the classifier can't inspect, so the
+	// flag's presence alone classifies the call as mutating (fail-closed).
+	mutatingWgetMethodRe = regexp.MustCompile(`(?i)(?:^|\s)--method(?:\s*=\s*|\s+)["']?(POST|PUT|PATCH|DELETE)\b`)
+	mutatingWgetBodyRe   = regexp.MustCompile(`(?i)(?:^|\s)--(?:post-data|post-file|body-data|body-file)(?:\s|=)`)
+	// A raw HTTP request literal (e.g. a request piped to nc / openssl s_client).
+	// Anchored loosely — the method line is usually inside a quoted printf/echo
+	// argument, not at the true start of the command — and over-matching is the safe
+	// side here. The HTTP/ version token keeps it from firing on ordinary prose.
+	rawHTTPRequestRe     = regexp.MustCompile(`(?i)(?:^|["'\s])(?:POST|PUT|PATCH|DELETE)\s+\S+\s+HTTP/`)
 	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
 	scriptURLRe          = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
 )
@@ -187,6 +199,9 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 		}
 		mutating = mutatingMethodFlagRe.MatchString(text) ||
 			mutatingBodyFlagRe.MatchString(text) ||
+			mutatingWgetMethodRe.MatchString(text) ||
+			mutatingWgetBodyRe.MatchString(text) ||
+			rawHTTPRequestRe.MatchString(text) ||
 			mutatingScriptCallRe.MatchString(text)
 	}
 	return hosts, mutating

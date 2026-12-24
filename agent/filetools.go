@@ -196,24 +196,41 @@ func (w *workRoot) refuse(p string) actool.Result {
 	return actool.Errorf(fmt.Sprintf("Error: %s is outside the working directory %s. File tools only reach paths inside it (a symlink that leads out of it is refused too). To read a file elsewhere that your shell may access, use Bash.", p, w.dir))
 }
 
-// readFile reads a regular file inside the root. A file with more than one hard
-// link is refused: a link made in the working directory to a file outside it would
-// otherwise be read with the server's rights.
-func (w *workRoot) readFile(rel string) ([]byte, error) {
-	if fi, err := w.Stat(rel); err != nil {
-		return nil, err
-	} else if !fi.Mode().IsRegular() {
-		return nil, errNotRegular
+// maxReadFileBytes caps how much of a file the confined file tools pull into
+// memory in a single read. A larger file (e.g. one a prior tool downloaded, or
+// whose size a target influenced) is read only up to this prefix and readFile
+// reports truncated=true: Read annotates the result and directs the agent to Grep
+// or a narrower window, while Edit/MultiEdit refuse outright (writing an edited
+// prefix back would silently drop the file's tail). This bounds worker memory so a
+// single oversized file cannot OOM it.
+const maxReadFileBytes = 10 << 20 // 10 MiB
+
+// readFile reads a regular file inside the root, up to maxReadFileBytes. truncated
+// reports that the file was larger than the cap and only a leading prefix was read.
+// A file with more than one hard link is refused: a link made in the working
+// directory to a file outside it would otherwise be read with the server's rights.
+func (w *workRoot) readFile(rel string) (data []byte, truncated bool, err error) {
+	fi, err := w.Stat(rel)
+	if err != nil {
+		return nil, false, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, false, errNotRegular
 	}
 	f, err := w.Open(rel)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer f.Close()
 	if err := checkOpened(f); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return io.ReadAll(f)
+	if fi.Size() > maxReadFileBytes {
+		b, err := io.ReadAll(io.LimitReader(f, maxReadFileBytes))
+		return b, true, err
+	}
+	b, err := io.ReadAll(f)
+	return b, false, err
 }
 
 // writeFile replaces the contents of rel, creating it when missing. The checks run
@@ -282,12 +299,16 @@ func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	if info.IsDir() {
 		return actool.Errorf(fmt.Sprintf("Error: %s is a directory, not a file. Use LS or Glob to list its contents.", in.FilePath)), nil
 	}
-	data, err := w.readFile(rel)
+	data, truncated, err := w.readFile(rel)
 	if err != nil {
 		return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
 	}
+	truncNote := ""
+	if truncated {
+		truncNote = fmt.Sprintf("\n[%s exceeds the %d-byte read cap; only its first %d bytes were read. Use Grep to search the whole file, or narrow with offset/limit.]", in.FilePath, maxReadFileBytes, maxReadFileBytes)
+	}
 	if isBinaryData(data) {
-		return actool.Text(fmt.Sprintf("[binary file %s not shown — %d bytes]", in.FilePath, len(data))), nil
+		return actool.Text(fmt.Sprintf("[binary file %s not shown — %d bytes]%s", in.FilePath, len(data), truncNote)), nil
 	}
 	lines := strings.Split(string(data), "\n")
 	start := 0
@@ -314,9 +335,9 @@ func runConfinedRead(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 		if len(data) == 0 {
 			return actool.Text("(file is empty)"), nil
 		}
-		return actool.Text("(no lines in the requested range)"), nil
+		return actool.Text("(no lines in the requested range)" + truncNote), nil
 	}
-	return actool.Text(confinedReadCapture(tc, b.String(), start)), nil
+	return actool.Text(confinedReadCapture(tc, b.String(), start) + truncNote), nil
 }
 
 // confinedReadCapture bounds Read's output like the SDK tool: it cuts at a line
@@ -394,9 +415,12 @@ func runConfinedEdit(w *workRoot, input json.RawMessage, _ *actool.ToolContext) 
 	if err != nil {
 		return w.refuse(in.FilePath), nil
 	}
-	data, err := w.readFile(rel)
+	data, truncated, err := w.readFile(rel)
 	if err != nil {
 		return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
+	}
+	if truncated {
+		return actool.Errorf(fmt.Sprintf("Error: %s exceeds the %d-byte edit cap; refusing to edit because writing the edited prefix back would truncate the file. Edit very large files with Bash (e.g. sed).", in.FilePath, maxReadFileBytes)), nil
 	}
 	content := string(data)
 	count := strings.Count(content, in.OldString)
@@ -437,9 +461,12 @@ func runConfinedMultiEdit(w *workRoot, input json.RawMessage, _ *actool.ToolCont
 	if err != nil {
 		return w.refuse(in.FilePath), nil
 	}
-	data, err := w.readFile(rel)
+	data, truncated, err := w.readFile(rel)
 	if err != nil {
 		return actool.Errorf(fmt.Sprintf("Error reading %s: %v", in.FilePath, err)), nil
+	}
+	if truncated {
+		return actool.Errorf(fmt.Sprintf("Error: %s exceeds the %d-byte edit cap; refusing to edit because writing the edited prefix back would truncate the file. Edit very large files with Bash (e.g. sed).", in.FilePath, maxReadFileBytes)), nil
 	}
 	content := string(data)
 	total := 0
@@ -665,7 +692,10 @@ func runConfinedGrep(w *workRoot, input json.RawMessage, tc *actool.ToolContext)
 	typeGlobs := grepTypeGlobs(in.Type)
 	var results []grepFileHit
 	scan := func(p, shown string) {
-		data, err := w.readFile(filepath.FromSlash(p))
+		// Grep scans only the bounded prefix of an oversized file (truncated ignored):
+		// matches beyond the cap are missed, but the walk stays within a bounded
+		// memory budget. A targeted search of a huge file should use Bash.
+		data, _, err := w.readFile(filepath.FromSlash(p))
 		if err != nil || isBinaryData(data) {
 			return
 		}
