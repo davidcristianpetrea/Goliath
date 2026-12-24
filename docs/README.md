@@ -35,6 +35,8 @@ autonomous penetration-testing platform). Every claim cites `file:line`.
 - **[research/IMPROVEMENTS.md](research/IMPROVEMENTS.md)** — prioritized,
   decision-ready improvement roadmap (problem / why / change / effort / risk),
   folding in the latent risks found while documenting the code.
+- **[research/EVAL-HARNESS-2026-12.md](research/EVAL-HARNESS-2026-12.md)** — end-to-end
+  evaluation harness (scaffold) and model-matched baseline methodology (I-19).
 
 ## Pre-existing operational docs
 

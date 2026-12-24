@@ -15,6 +15,8 @@ benchmark harness (Apache-2.0).
 |---|---|
 | `run_bench.py` | The runner: deploy corpus, create task, wait, fetch findings, judge, tally |
 | `ground_truth/<corpus>.json` | Version-stamped ground truth (component + class + mechanism, deliberately coarse) |
+| `eval_harness.py` | End-to-end evaluation scaffold (I-19): coverage, FP rate, scope violations (asserted 0), verification and cost against a bare-model baseline. See [the methodology](../../docs/research/EVAL-HARNESS-2026-12.md) |
+| `eval_corpus/` | Local corpus manifest and synthetic sample records for `eval_harness.py` |
 | `benchmark-results/` | Output (gitignored): one directory per run with `report.md` + `results.json` |
 
 ## Scoring
