@@ -1,5 +1,7 @@
 # IMPROVEMENTS.md — prioritized improvement roadmap for Goliath
 
+> **Soundness inspection (2026-12-24):** full-codebase audit with ranked, verified findings: [`INSPECTION-2026-12.md`](INSPECTION-2026-12.md).
+>
 > **Polish refresh (2026-12-24):** a one-day BaaRai/ARTEX fork delta plus a
 > robustness/foolproofing backlog (**PF-1+**, incl. a fail-open finding-gate fix
 > and a `wget`/raw-request mutation-gate gap) lives in
