@@ -35,7 +35,7 @@ func TestClassifyHTTPAction_MutatingForms(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, mutating := ClassifyHTTPAction("Bash", nil, c.cmd, "")
+			_, mutating, _ := ClassifyHTTPAction("Bash", nil, c.cmd, "")
 			if mutating != c.wantMut {
 				t.Fatalf("ClassifyHTTPAction(%q) mutating=%v, want %v", c.cmd, mutating, c.wantMut)
 			}
