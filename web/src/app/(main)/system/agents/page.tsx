@@ -42,6 +42,8 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import type { Agent } from "@/lib/types";
 
+import { RoleBackendsCard } from "./_components/role-backends";
+
 // AgentGridCard is one clickable tile opening the agent's editor drawer. Custom
 // (non-builtin) agents get a delete button.
 function AgentGridCard({
@@ -241,6 +243,8 @@ export default function AgentsPage() {
           }}
         />
       </div>
+
+      <RoleBackendsCard agents={agents} onChanged={reload} />
 
       <Card>
         <CardHeader>
