@@ -168,7 +168,11 @@ const FormatSubscription llm.Format = "subscription"
 // placeholder port — the operator runs the bridge and points this at it. Must
 // never be empty: an empty Anthropic BaseURL falls back to api.anthropic.com,
 // which would send the keyless placeholder token to the public API.
-const DefaultSubscriptionBaseURL = "http://127.0.0.1:8787"
+//
+// Deliberately NOT :8787 — that is Goliath's own console/API listen address
+// (see cmd/artex/main.go). A bridge default of 8787 would point the backend at
+// Goliath itself, so the default lives on an adjacent, free loopback port.
+const DefaultSubscriptionBaseURL = "http://127.0.0.1:8789"
 
 // subscriptionPlaceholderKey is the Bearer token sent when a subscription profile
 // has no key (the normal case): the bridge authenticates with the operator's own

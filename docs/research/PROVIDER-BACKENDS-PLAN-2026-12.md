@@ -122,19 +122,20 @@ bridge for when the owner wants to spend subscription quota instead of metered k
 
 ## 4. Setup steps for the owner (server)
 
-> Placeholders only. Replace `127.0.0.1:8787` with the bridge's real loopback
-> address. **Never** store a subscription token in a Goliath profile — the bridge
-> holds it; Goliath stays keyless.
+> Placeholders only. Replace `127.0.0.1:8789` with the bridge's real loopback
+> address. The default is `:8789`, one port off Goliath's own console (`:8787`),
+> so the two never collide. **Never** store a subscription token in a Goliath
+> profile — the bridge holds it; Goliath stays keyless.
 
 **A. Claude Code subscription (primary)**
 1. On the Goliath server, install and sign in to Claude Code (or the Claude Agent
    SDK) with your own subscription account — the same box Goliath runs on, so the
    bridge reaches it over loopback.
 2. Start the subscription bridge so it listens on loopback and exposes
-   `POST /v1/messages` (Anthropic-compatible), e.g. `http://127.0.0.1:8787`.
+   `POST /v1/messages` (Anthropic-compatible), e.g. `http://127.0.0.1:8789`.
 3. In Goliath → **System → LLM**, click **New profile**, pick the **"Claude Code
    (subscription)"** preset (format = *Subscription bridge*). Base URL defaults to
-   `http://127.0.0.1:8787`; **leave the API key empty**. Model: `claude-opus-4-8`
+   `http://127.0.0.1:8789`; **leave the API key empty**. Model: `claude-opus-4-8`
    (or whatever your subscription serves).
 4. **Test connection** (it runs a one-shot `ping` through the bridge). Then **Set as
    active**, or bind it to a role (see §5).
@@ -251,7 +252,7 @@ Validate a subscription backend the same way any model config is validated, via
 - `agent/provider.go`: new `FormatSubscription = "subscription"`, keyless in
   `NeedsAPIKey`, wired through `ConfigFrom` / `FromEnv` / `Provider()`, and mapped in
   `NewProvider` onto the Anthropic wire with loopback-keyless defaults
-  (`DefaultSubscriptionBaseURL = http://127.0.0.1:8787`,
+  (`DefaultSubscriptionBaseURL = http://127.0.0.1:8789`,
   `subscriptionPlaceholderKey`).
 - `agent/provider_subscription_test.go`: keyless/normalization unit test + the
   end-to-end tool-calling round-trip against a fake bridge.

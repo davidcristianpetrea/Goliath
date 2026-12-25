@@ -71,7 +71,8 @@ type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "b
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
 // Local subscription bridge (Claude Code / Antigravity re-exposed on loopback as an
 // Anthropic-compatible endpoint). Keyless: the bridge owns the credential.
-const SUBSCRIPTION_DEFAULT_BASE_URL = "http://127.0.0.1:8787";
+// Not :8787 — that is Goliath's own console/API port; the bridge sits beside it.
+const SUBSCRIPTION_DEFAULT_BASE_URL = "http://127.0.0.1:8789";
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: NONE, label: t("Not sent (default)") },
   { value: "low", label: "low" },

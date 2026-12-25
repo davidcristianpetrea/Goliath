@@ -18,14 +18,14 @@ import (
 // BaseURL falls back to the public api.anthropic.com).
 func TestSubscriptionConfigKeylessLoopback(t *testing.T) {
 	// A full endpoint URL is tolerated and normalized back to the bridge root.
-	c := ConfigFrom("subscription", "", "http://127.0.0.1:8787/v1/messages", "", "")
+	c := ConfigFrom("subscription", "", "http://127.0.0.1:8789/v1/messages", "", "")
 	if c.Format != FormatSubscription {
 		t.Fatalf("format=%q want %q", c.Format, FormatSubscription)
 	}
 	if c.NeedsAPIKey() {
 		t.Fatal("subscription must be keyless: the bridge holds the credential, not Goliath")
 	}
-	if c.BaseURL != "http://127.0.0.1:8787" {
+	if c.BaseURL != "http://127.0.0.1:8789" {
 		t.Fatalf("base url=%q want trimmed bridge root", c.BaseURL)
 	}
 	if c.Provider() != "subscription" {
