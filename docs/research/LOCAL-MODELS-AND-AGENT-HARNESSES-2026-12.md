@@ -43,32 +43,59 @@ lever, solved. (This very multi-worker run is Orca launching `claude` CLIs on th
 server.) Goliath should **not rebuild** that; it should be a **great gated MCP
 tool-provider + a pentest-tailored ops layer** that an Orca-style harness drives.
 
-**Headline recommendation — option (a): Goliath is *driven by* an Orca-style
-multi-account harness over an MCP server; it does not grow its own CLI/account
-subsystem.** Pursue two layers:
+> **⚠️ Owner correction (2026-12-25) — recommendation revised.** This doc first
+> led with the MCP "drive Goliath" direction as primary. The owner corrected the
+> steer: **add** subscription/local backends *under* Goliath (do not replace the
+> API, do not make MCP the primary path), with a **nice, seamless Orca-style
+> account-switcher** as the UX. The headline below is rewritten to match; the
+> research in Parts A–E is unchanged and still supports it. The MCP server (I-21)
+> is retained as an **optional, secondary** "let an assistant drive Goliath"
+> capability, not the lead.
 
-- **Primary — expose Goliath as a gated stdio MCP server (backlog item I-21),
-  driven by a subscription-backed coding-agent session.** The assistant (Claude
-  Code / Codex / Antigravity), launched and account-rotated by the Orca-style host,
-  connects as an MCP **client** and calls a *restricted read/verify* tool surface;
-  **its subscription pays for the reasoning**, so Goliath's per-token LLM cost for
-  those sessions drops toward zero and quota scales with the number of signed-in
-  accounts. **Every deterministic gate stays server-side in Goliath** (target gate,
-  command gate, finding gate, readiness, closed-question judge, never-auto-submit,
-  never-disclose-externally) — the client never holds the exec surface, only the
-  gated tools Goliath exposes, so the safeguards are **independent of which client
-  drives.** This is the lightest, lowest-cost, highest-leverage path.
-- **Secondary — cheaper backend under Goliath (per-role tiering), for lights-out
-  autonomous runs.** Route *routine* roles (worker recon turns, the closed-question
-  judge, the FP reviewer) to a **self-hosted open-weight model** on a local
-  OpenAI-compatible endpoint (vLLM / Ollama / llama.cpp) and keep a strong model
-  for the planner and hard exploitation. This already works via per-role profile
-  bindings; it needs a **reliability pack** and an **eval gate** (Part D) so a
-  weaker model doesn't silently degrade precision or scope safety.
+**Headline recommendation — additive backends under Goliath, with an Orca-style
+account-switcher.** Keep the existing API path and *add* subscription-backed and
+local model backends as selectable profiles; make choosing/adding/rotating accounts
+feel like Orca's account switcher. Pursue three layers:
 
-**Build this first:** the **read/verify slice of the I-21 stdio MCP server** — the
-smallest safeguard-preserving, highest-value increment, and the thing that makes
-Goliath a first-class citizen of an Orca-style harness. See §7.
+- **Primary — a keyless `subscription` backend under Goliath (Claude Code first,
+  Antigravity/Gemini second).** The research fact that Claude Code "won't route to
+  non-Anthropic models through any gateway" is a *non-issue for this direction*:
+  instead of bending the assistant onto a cheap model, run a small **local bridge**
+  on the server that re-exposes the owner's own signed-in Claude Code subscription
+  as an **Anthropic-compatible loopback endpoint**, which Goliath consumes as a
+  **keyless** profile (the bridge holds the credential; Goliath sends only a
+  placeholder token and never falls back to the public API). **The subscription
+  pays for the reasoning**, so per-token cost drops toward zero and quota scales
+  with the number of signed-in accounts. Antigravity/Gemini needs **no bridge** — it
+  is a plain `openai`-format profile pointed at Gemini's OpenAI-compatible endpoint.
+  *(Shipped as the foundation in the `ProviderBackends` branch / PR; see
+  [PROVIDER-BACKENDS-PLAN-2026-12.md](./PROVIDER-BACKENDS-PLAN-2026-12.md).)*
+- **Primary UX — an Orca-style account switcher.** Orca's `account add|list|select|
+  rm` (and "several accounts of one kind multiply quota") maps almost 1:1 onto
+  Goliath's existing profile primitives: a backend account **is** a profile; "active"
+  is `IsDefault`; per-role select is the existing role→profile binding; rotation is
+  N equal-priority profiles the pool already round-robins. The only gap is *framing*
+  — an optional `account_group` label so the UI can render N accounts of one kind as
+  one "backend" card with a combined quota/health badge and one-click "add another
+  account." This is the seamless, modify-it-yourself UX the owner asked for.
+- **Secondary — self-hosted open-weight models under Goliath (per-role tiering),
+  for lights-out autonomous runs.** Route *routine* roles (worker recon turns, the
+  closed-question judge, the FP reviewer) to a local OpenAI-compatible endpoint
+  (vLLM / Ollama / llama.cpp) and keep a strong model for the planner and hard
+  exploitation. Already works via per-role profile bindings; needs a **reliability
+  pack** and an **eval gate** (Part D) so a weaker model doesn't silently degrade
+  precision or scope safety. Refine/test once the owner has GPUs.
+
+**Optional bonus (not the lead) — expose Goliath as a gated read/verify stdio MCP
+server (I-21)** so an Orca-launched assistant can *drive* Goliath while its
+subscription pays for the reasoning. Every deterministic gate stays server-side
+(target gate, command gate, finding gate, readiness, closed-question judge,
+never-auto-submit, never-disclose) — the client never holds the exec surface. Built
+and held unmerged; land it only if the owner wants the drive-by capability.
+
+**Build this first:** the **additive `subscription` backend + account-switcher
+foundation** (above) — the cheap-compute win the owner actually asked for, additive
+and safeguard-neutral. See §7.
 
 > **Note on subscription-backed CLIs.** Running a coding-agent CLI on the owner's
 > own subscription accounts (and rotating across several to multiply quota) is a
@@ -433,12 +460,19 @@ all. **Safeguard preservation:** unchanged — the gates are model-independent; 
 only new rule is **"never put the final verification or the sensitive-action judge
 on an unvetted model without an I-19 pass"** (policy, enforced by the eval gate).
 
-**Honest limit:** you cannot host Goliath's *own* agents inside Claude
-Code/Antigravity (§3.1–3.2, verified) — those won't run non-native models. So
-Direction 1's cheap backend must be a **self-hosted open-weight model** (or
-first-party API), not a repurposed assistant subscription.
+**Honest limit — and how the bridge resolves it:** you cannot host Goliath's *own*
+agents *inside* Claude Code/Antigravity (§3.1–3.2, verified) — those won't run
+non-native models. But you do **not** need to: a small **local bridge** that
+re-exposes the owner's signed-in Claude Code subscription as an Anthropic-compatible
+loopback endpoint lets Goliath consume that subscription as an ordinary **keyless**
+backend (the bridge holds the credential; Goliath speaks its native Anthropic wire
+and never touches the public API). So Direction 1's cheap backend can be **either** a
+self-hosted open-weight model **or** a subscription-via-bridge — the latter is the
+owner's primary ask. (Antigravity/Gemini needs no bridge: plain `openai`-format
+profile at Gemini's OpenAI-compatible endpoint.) See
+[PROVIDER-BACKENDS-PLAN-2026-12.md](./PROVIDER-BACKENDS-PLAN-2026-12.md).
 
-### Direction 2 — a coding assistant operates Goliath via a gated MCP server (I-21) — **primary**
+### Direction 2 — a coding assistant operates Goliath via a gated MCP server (I-21) — **optional bonus** (not the lead; see owner correction in §1)
 
 **Mechanism:** build `cmd/goliath-mcp-server` (stdio) that proxies to the **same
 gated tool surface** as `mcphttp/`, authenticates to a running Goliath, and exposes
@@ -461,12 +495,16 @@ external assistant inherits every rail automatically:
 | **Pre-submission readiness** (I-8) | Advisory only; "never submits, discloses, or modifies." Safe to expose read-only. |
 | **Submit to a program** | **Not exposed. Never-auto-submit is absolute** — there is no submit tool to bind, for any client. |
 
-**Why primary:** lowest cost (subscription covers reasoning), lowest build risk
-(reuses the existing gated tool surface — I-21 is rated Med/Low-risk in
-`RESEARCH-2026-12.md:234`), and strongest trust story (gates server-side, the
-in-editor competitors can't match it). The assistant's *strength* carries the hard
-reasoning Direction 1's cheap model struggles with — so the two **layer**: use
-Direction 2 for operator-driven sessions, Direction 1 for lights-out autonomous runs.
+**Why keep it (as an optional bonus, not the lead):** it is low cost (subscription
+covers reasoning), low build risk (reuses the existing gated tool surface — I-21 is
+rated Med/Low-risk in `RESEARCH-2026-12.md:234`), and has a strong trust story (gates
+server-side). It is genuinely useful for *operator-driven* "let an assistant drive
+Goliath" sessions. But per the owner's correction (§1) it is **not** the primary
+path — the primary ask is the additive backend + account-switcher (Direction 1).
+This server is already built and held unmerged; land it only if/when the owner wants
+the drive-by capability. The two still **layer** cleanly if he does: Direction 1 for
+the backend an owner-run or autonomous Goliath uses, Direction 2 for an external
+assistant driving Goliath.
 
 ### Orca as the reference harness — (a) drive-by vs (b) build-own vs (c) hybrid
 
@@ -505,9 +543,16 @@ single-operator, no-Orca deployment — ideally by shelling out to an installed 
 **not** by reimplementing account management. Reasonable as a later convenience; not
 the main path.
 
-**Recommendation: option (a).** Reuse the harness; don't rebuild it. Goliath's job
-is to be the **best gated MCP tool-provider** an Orca-style host can point at, plus
-the ops UX below.
+**Recommendation: don't rebuild the harness — but do add a thin profile-based
+account-switcher inside Goliath (Orca as template).** The MCP-provider framing of
+option (a) is now the *optional* Direction-2 bonus. For the owner's primary ask, the
+account-switcher is a **thin UX over Goliath's existing profile primitives** modeled
+on Orca's `account add|list|select|rm` (a backend account = a profile; see §1 and the
+plan doc) — **not** a reimplementation of CLI-launching or vendor login flows. The
+actual running-of-the-CLI stays external: the subscription **bridge** runs the
+owner's signed-in Claude Code (exactly as Orca runs CLIs server-side), and Goliath
+merely consumes its endpoint and offers the switcher. So this is option (b)'s *UX
+convenience* without option (b)'s *maintenance burden* — the win the owner wanted.
 
 **Where a Goliath-tailored layer beats raw Orca** (the owner noted Orca's UX "could
 use some improving"): Orca is a *generic* agent host — it knows nothing about scope,
@@ -519,13 +564,16 @@ layer (I-26) is the Goliath-shaped improvement over driving raw CLIs by hand.
 
 ### Recommendation
 
-**Layer both; lead with Direction 2 (option a).** Build the I-21 read/verify MCP slice first
-(operator value immediately, no safeguard change), then land the Direction 1
-reliability pack + per-role tiering behind the I-19 gate for autonomous cost
-reduction. Expected cost picture: operator-driven work shifts to the assistant's
-flat subscription; autonomous work's bulk (routine roles) shifts to electricity-cost
-self-hosting, with strong models reserved for the ~10–20% of calls that measurably
-need them.
+**Lead with Direction 1 (additive backend + Orca-style account-switcher); keep
+Direction 2 (I-21 MCP) as an optional bonus.** Build the additive `subscription`
+backend + account-switcher foundation first (the owner's primary ask — additive,
+safeguard-neutral, ships the cheap-compute win via the subscription bridge), then land
+the per-role tiering + reliability pack behind the I-19 gate for autonomous runs.
+Add the I-21 MCP drive-by server only if/when the owner wants an external assistant to
+operate Goliath. Expected cost picture: a subscription bridge shifts the owner's
+backend reasoning to flat subscription cost (and multiplies with several accounts);
+autonomous work's bulk (routine roles) shifts to electricity-cost self-hosting, with
+strong models reserved for the ~10–20% of calls that measurably need them.
 
 ---
 
@@ -646,20 +694,34 @@ driver is Auto, a worker, or an external assistant.
 ## 7. Phased implementation plan
 
 > New backlog items use the I-NN scheme; **I-19..I-23 are taken**, so these are
-> **I-24..I-27**. I-21 (stdio MCP server) already exists in the backlog and is the
-> spine of the primary path.
+> **I-24..I-27**. Per the owner correction (§1) the **additive backend +
+> account-switcher** leads; I-21 (stdio MCP server) is retained as an **optional
+> bonus**, not the spine.
 
-### ⭐ Build this first — I-21 read/verify MCP slice (highest value, lowest risk)
+### ⭐ Build this first — additive `subscription` backend + Orca-style account-switcher (the owner's primary ask)
 
-The minimal, safeguard-preserving increment: `cmd/goliath-mcp-server` (stdio),
-authenticating to a running Goliath, exposing **only** read + advisory + already-
-gated-verify tools — graph/findings/traffic/traces (read), readiness (I-8,
-advisory), and the already-gated retest/`diff_identity` (I-18). **No exec, no scope
-mutation, no submit.** Reuses the existing gated tool surface, so it adds **no new
-authority** and changes **no gate**. Delivers immediate operator value (drive
-Goliath from Claude Code/Codex/Antigravity on the operator's own subscription) and
-proves the pattern. *Risk: low. Safeguard impact: none (strictly a read/verify
-subset of existing gated tools).*
+The foundation is **shipped** in the `ProviderBackends` branch / PR: a keyless
+`subscription` LLM profile format that consumes the owner's Claude Code subscription
+through a local Anthropic-compatible bridge (and Gemini as a plain `openai` profile),
+additive to the existing API path, with safeguards untouched (proven by test). Then
+build the **full account-switcher UX** on top (plan doc §8): an owned thin bridge
+with a health/auth-refresh endpoint; an optional `account_group` label so N accounts
+of one kind render as one "backend" card with combined quota/health and one-click
+"add another account"; a per-role backend picker in the agent editor; and
+quota-aware rotation. *Risk: low (additive). Safeguard impact: none (a backend only
+changes which `llm.Provider` is built; every gate is provider-agnostic).*
+
+### Optional bonus — I-21 read/verify MCP slice (only if the owner wants drive-by)
+
+A minimal, safeguard-preserving increment (already built, held unmerged):
+`cmd/goliath-mcp-server` (stdio), authenticating to a running Goliath, exposing
+**only** read + advisory + already-gated-verify tools — graph/findings/traffic/traces
+(read), readiness (I-8, advisory), and the already-gated retest/`diff_identity`
+(I-18). **No exec, no scope mutation, no submit.** Reuses the existing gated tool
+surface, so it adds **no new authority** and changes **no gate**. Lets an external
+assistant *drive* Goliath on the operator's own subscription. Land only if/when the
+owner wants that capability. *Risk: low. Safeguard impact: none (strictly a
+read/verify subset of existing gated tools).*
 
 ### Phase 1 — operator concierge (I-26) + tiering presets (I-24)
 
