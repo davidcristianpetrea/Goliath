@@ -57,18 +57,18 @@ account-switcher.** Keep the existing API path and *add* subscription-backed and
 local model backends as selectable profiles; make choosing/adding/rotating accounts
 feel like Orca's account switcher. Pursue three layers:
 
-- **Primary — a keyless `subscription` backend under Goliath (Claude Code first,
-  Antigravity/Gemini second).** The research fact that Claude Code "won't route to
-  non-Anthropic models through any gateway" is a *non-issue for this direction*:
-  instead of bending the assistant onto a cheap model, run a small **local bridge**
-  on the server that re-exposes the owner's own signed-in Claude Code subscription
-  as an **Anthropic-compatible loopback endpoint**, which Goliath consumes as a
-  **keyless** profile (the bridge holds the credential; Goliath sends only a
-  placeholder token and never falls back to the public API). **The subscription
-  pays for the reasoning**, so per-token cost drops toward zero and quota scales
-  with the number of signed-in accounts. Antigravity/Gemini needs **no bridge** — it
-  is a plain `openai`-format profile pointed at Gemini's OpenAI-compatible endpoint.
-  *(Shipped as the foundation in the `ProviderBackends` branch / PR; see
+- **Primary — cheap Claude + Gemini backends under Goliath, via API keys (sturdy),
+  with the keyless `subscription` bridge format as an optional extra.** The follow-up
+  research ([SUBSCRIPTION-BRIDGE-SETUP-2026-12.md](./SUBSCRIPTION-BRIDGE-SETUP-2026-12.md))
+  found there is **no sturdy subscription→Anthropic bridge today**, so the sturdy cheap
+  path is: **Claude** via an API key funded by the **monthly API credits bundled with
+  Max/Ultra/Team plans** (existing `anthropic` format, no bridge); **Gemini** via a
+  **Gemini API key** (existing `openai` format, no bridge). The shipped keyless
+  `subscription` format still provides the bridge path (e.g. Meridian) for when the
+  owner wants it, but treat community bridges as a fragile, supervised extra. Do
+  **not** bridge Antigravity (Google ToS). Caveat: consumer tiers may have cyber
+  safeguards that block authorized-pentest work — the covered tier is Enterprise/API.
+  *(Foundation shipped in the `ProviderBackends` branch / PR; see
   [PROVIDER-BACKENDS-PLAN-2026-12.md](./PROVIDER-BACKENDS-PLAN-2026-12.md).)*
 - **Primary UX — an Orca-style account switcher.** Orca's `account add|list|select|
   rm` (and "several accounts of one kind multiply quota") maps almost 1:1 onto
@@ -460,17 +460,23 @@ all. **Safeguard preservation:** unchanged — the gates are model-independent; 
 only new rule is **"never put the final verification or the sensitive-action judge
 on an unvetted model without an I-19 pass"** (policy, enforced by the eval gate).
 
-**Honest limit — and how the bridge resolves it:** you cannot host Goliath's *own*
-agents *inside* Claude Code/Antigravity (§3.1–3.2, verified) — those won't run
-non-native models. But you do **not** need to: a small **local bridge** that
-re-exposes the owner's signed-in Claude Code subscription as an Anthropic-compatible
-loopback endpoint lets Goliath consume that subscription as an ordinary **keyless**
-backend (the bridge holds the credential; Goliath speaks its native Anthropic wire
-and never touches the public API). So Direction 1's cheap backend can be **either** a
-self-hosted open-weight model **or** a subscription-via-bridge — the latter is the
-owner's primary ask. (Antigravity/Gemini needs no bridge: plain `openai`-format
-profile at Gemini's OpenAI-compatible endpoint.) See
-[PROVIDER-BACKENDS-PLAN-2026-12.md](./PROVIDER-BACKENDS-PLAN-2026-12.md).
+**Honest limit — and what actually resolves it (updated 2026-12-25):** you cannot
+host Goliath's *own* agents *inside* Claude Code/Antigravity (§3.1–3.2, verified) —
+those won't run non-native models. The follow-up research pass
+([SUBSCRIPTION-BRIDGE-SETUP-2026-12.md](./SUBSCRIPTION-BRIDGE-SETUP-2026-12.md))
+found that a **subscription→Anthropic bridge is NOT a sturdy option today** (no
+vendor-endorsed one; community bridges like Meridian are fragile and carry ban
+risk). The sturdy way to get cheap Claude tokens *inside* Goliath is instead an
+**API key funded by the monthly API credits now bundled with Max / Ultra / Team
+plans**, used via the existing `anthropic` format — **no bridge**. So Direction 1's
+cheap Claude backend is best served by **API-credits-via-key** (sturdy) or a
+self-hosted open-weight model; the fragile bridge is an optional, supervised extra.
+Gemini needs no bridge either — plain `openai`-format profile with a **Gemini API
+key** (do **not** bridge Antigravity: Google ToS forbids proxying it to an external
+agent loop). Also note consumer tiers may have cyber safeguards that block
+authorized-pentest work; the covered tier is **Enterprise or the API**. See
+[PROVIDER-BACKENDS-PLAN-2026-12.md](./PROVIDER-BACKENDS-PLAN-2026-12.md) and the
+setup guide for specifics.
 
 ### Direction 2 — a coding assistant operates Goliath via a gated MCP server (I-21) — **optional bonus** (not the lead; see owner correction in §1)
 
