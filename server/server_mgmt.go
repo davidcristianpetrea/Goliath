@@ -2761,7 +2761,9 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	// Ollama and local/LAN OpenAI-compatible servers (vLLM, LM Studio, local NIM)
 	// serve model lists without requiring an API key.
 	isLocalOpenAI := (provider == "openai" || provider == "openai-responses") && isLocalModelURL(req.BaseURL)
-	if apiKey == "" && provider != "ollama" && !isLocalOpenAI {
+	// The subscription bridge is keyless (it owns the operator's credential); like
+	// Ollama it needs no key to be probed for a model list.
+	if apiKey == "" && provider != "ollama" && provider != "subscription" && !isLocalOpenAI {
 		msg := "no API Key provided"
 		if withheld {
 			msg = "no API Key provided: the saved key is only sent to the endpoint it was saved for; enter the key to list models from a different base URL or provider"

@@ -67,8 +67,11 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
 };
 // LLM profile formats. The default in the create form is "anthropic"; "ollama" is the
 // keyless local-server format (base URL defaults to http://127.0.0.1:11434/v1).
-type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway";
+type ProfileFormat = "anthropic" | "openai" | "openai-responses" | "ollama" | "bedrock-gateway" | "subscription";
 const OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434/v1";
+// Local subscription bridge (Claude Code / Antigravity re-exposed on loopback as an
+// Anthropic-compatible endpoint). Keyless: the bridge owns the credential.
+const SUBSCRIPTION_DEFAULT_BASE_URL = "http://127.0.0.1:8787";
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: NONE, label: t("Not sent (default)") },
   { value: "low", label: "low" },
@@ -97,6 +100,7 @@ const PROVIDER_PRESETS: Array<{
   { id: "nim-cloud", label: "NVIDIA NIM", format: "openai", baseUrl: "https://integrate.api.nvidia.com/v1", rpm: "35", cw: "128", maxTokens: "8192", defaultName: "NVIDIA NIM" },
   { id: "nim-local", label: "NIM Local", format: "openai", baseUrl: "http://127.0.0.1:8000/v1", cw: "128", defaultName: "NVIDIA NIM Local" },
   { id: "ollama", label: "Ollama", format: "ollama", baseUrl: OLLAMA_DEFAULT_BASE_URL, defaultName: "Ollama Local" },
+  { id: "claude-code-sub", label: "Claude Code (subscription)", format: "subscription", baseUrl: SUBSCRIPTION_DEFAULT_BASE_URL, defaultName: "Claude Code (subscription)" },
   { id: "vllm", label: "vLLM", format: "openai", baseUrl: "http://127.0.0.1:8000/v1", defaultName: "vLLM Local" },
   { id: "lmstudio", label: "LM Studio", format: "openai", baseUrl: "http://127.0.0.1:1234/v1", defaultName: "LM Studio" },
   { id: "llamacpp", label: "llama.cpp", format: "openai", baseUrl: "http://127.0.0.1:8080/v1", defaultName: "llama.cpp" },
@@ -127,7 +131,7 @@ function isLocalBaseUrl(raw?: string): boolean {
 // records (with polling off no new records appear, so "healthy" = no known failure).
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  const keylessOK = p.format === "ollama" || ((p.format === "openai" || p.format === "openai-responses") && isLocalBaseUrl(p.base_url));
+  const keylessOK = p.format === "ollama" || p.format === "subscription" || ((p.format === "openai" || p.format === "openai-responses") && isLocalBaseUrl(p.base_url));
   if (!p.api_key_hint && !keylessOK) {
     return {
       label: t("No Key configured"),
@@ -435,7 +439,7 @@ function ProfileSheet({
     if (!open) return;
     setName(profile?.name ?? "");
     setFormat(
-      profile?.format === "openai" || profile?.format === "openai-responses" || profile?.format === "ollama" || profile?.format === "bedrock-gateway"
+      profile?.format === "openai" || profile?.format === "openai-responses" || profile?.format === "ollama" || profile?.format === "bedrock-gateway" || profile?.format === "subscription"
         ? profile.format
         : "anthropic",
     );
@@ -597,6 +601,10 @@ function ProfileSheet({
     keyPlaceholder = t("optional — a local Ollama server runs keyless");
     keyLabel = t("API Key (optional for Ollama)");
     basePlaceholder = OLLAMA_DEFAULT_BASE_URL;
+  } else if (format === "subscription") {
+    keyPlaceholder = t("not needed — the local bridge holds your subscription credential");
+    keyLabel = t("API Key (not needed for the subscription bridge)");
+    basePlaceholder = SUBSCRIPTION_DEFAULT_BASE_URL;
   } else if (format === "bedrock-gateway") {
     keyLabel = "Bearer token";
     basePlaceholder = "https://gateway.example.com/bedrock";
@@ -673,6 +681,7 @@ function ProfileSheet({
                   <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
                   <SelectItem value="ollama">{t("Ollama (local, no key needed)")}</SelectItem>
+                  <SelectItem value="subscription">{t("Subscription bridge (Claude Code / Antigravity, local, no key)")}</SelectItem>
                   <SelectItem value="bedrock-gateway">Bedrock gateway</SelectItem>
                 </SelectContent>
               </Select>
@@ -758,7 +767,7 @@ function ProfileSheet({
           </div>
 
           <div className="grid gap-2">
-            <Label htmlFor="p-base-url">{format === "bedrock-gateway" ? "Gateway base URL (required)" : t("Base URL (optional)")}</Label>
+            <Label htmlFor="p-base-url">{format === "bedrock-gateway" ? "Gateway base URL (required)" : format === "subscription" ? t("Bridge base URL (local, default {url})", { url: SUBSCRIPTION_DEFAULT_BASE_URL }) : t("Base URL (optional)")}</Label>
             <Input
               id="p-base-url"
               className="font-mono"

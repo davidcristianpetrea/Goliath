@@ -149,6 +149,34 @@ const (
 const FormatOllama llm.Format = "ollama"
 const FormatBedrockGateway llm.Format = "bedrock-gateway"
 
+// FormatSubscription marks a profile that routes through a LOCAL subscription
+// bridge — a small process on the server that re-exposes the operator's OWN
+// signed-in Claude Code (primary) or other subscription as an Anthropic-
+// compatible HTTP endpoint on loopback/LAN. On the wire it speaks
+// llm.FormatAnthropic (so Goliath's existing Anthropic adapter, tool-calling and
+// streaming all work unchanged); the distinct sentinel exists so the profile can
+// be (a) treated as keyless — the BRIDGE holds the subscription credential, never
+// Goliath — and (b) labelled and defaulted for the subscription path in the UI.
+// See NeedsAPIKey and NewProvider (which maps it onto FormatAnthropic and forces
+// the keyless loopback defaults). Antigravity/Gemini does NOT need this sentinel:
+// it is reached as a plain openai-format profile pointed at Gemini's
+// OpenAI-compatible endpoint — see docs/research/PROVIDER-BACKENDS-PLAN-2026-12.md.
+const FormatSubscription llm.Format = "subscription"
+
+// DefaultSubscriptionBaseURL is the conventional loopback address of the local
+// subscription bridge; the Anthropic wire adapter appends "/v1/messages". It is a
+// placeholder port — the operator runs the bridge and points this at it. Must
+// never be empty: an empty Anthropic BaseURL falls back to api.anthropic.com,
+// which would send the keyless placeholder token to the public API.
+const DefaultSubscriptionBaseURL = "http://127.0.0.1:8787"
+
+// subscriptionPlaceholderKey is the Bearer token sent when a subscription profile
+// has no key (the normal case): the bridge authenticates with the operator's own
+// subscription out-of-band and ignores this token. A concrete value keeps the SDK
+// from falling back to ANTHROPIC_API_KEY and shipping a real cloud key to the
+// bridge. Mirrors ollamaPlaceholderKey.
+const subscriptionPlaceholderKey = "subscription"
+
 // DefaultOllamaBaseURL is the base of Ollama's OpenAI-compatible endpoint the
 // provider appends /chat/completions to. Must never end up empty: with an
 // empty BaseURL, the SDK would fall back to OpenAI's public endpoint.
@@ -209,11 +237,26 @@ func normalizeOpenAICompatBaseURL(raw string) string {
 	return b
 }
 
+// normalizeSubscriptionBaseURL maps whatever the operator typed onto the root the
+// Anthropic wire adapter expects (it appends "/v1/messages"): an empty value
+// becomes the loopback default, a pasted "/v1/messages" suffix is stripped, and a
+// trailing slash is trimmed. Mirrors normalizeOllamaBaseURL for the bridge path.
+func normalizeSubscriptionBaseURL(raw string) string {
+	b := strings.TrimRight(strings.TrimSuffix(strings.TrimSpace(raw), "/v1/messages"), "/")
+	if b == "" {
+		return DefaultSubscriptionBaseURL
+	}
+	return b
+}
+
 // NeedsAPIKey reports whether this provider format requires an API key to be
-// usable. Ollama and local/LAN OpenAI-compatible servers (vLLM, LM Studio,
-// llama.cpp, local NVIDIA NIM) can run keyless; cloud endpoints require a key.
+// usable. Ollama, the local subscription bridge, and local/LAN OpenAI-compatible
+// servers (vLLM, LM Studio, llama.cpp, local NVIDIA NIM) can run keyless; cloud
+// endpoints require a key.
 func (c Config) NeedsAPIKey() bool {
-	if c.Format == FormatOllama {
+	if c.Format == FormatOllama || c.Format == FormatSubscription {
+		// The subscription bridge authenticates with the operator's own account
+		// out-of-band; Goliath never holds a key for it.
 		return false
 	}
 	if (c.Format == llm.FormatOpenAI || c.Format == llm.FormatOpenAIResponses) && isLocalEndpoint(c.BaseURL) {
@@ -329,6 +372,15 @@ func FromEnv() (Config, bool) {
 		if c.BaseURL == "" || c.Model == "" {
 			return Config{}, false
 		}
+	case "subscription":
+		// Keyless local bridge: the bridge owns the subscription credential.
+		// Deliberately NOT inheriting ANTHROPIC_API_KEY (NewProvider sends a
+		// placeholder), so a real cloud key is never shipped to the bridge.
+		c.Format = FormatSubscription
+		c.BaseURL = normalizeSubscriptionBaseURL(c.BaseURL)
+		if c.Model == "" {
+			c.Model = "claude-opus-4-8"
+		}
 	default:
 		c.Format = llm.FormatAnthropic
 		c.APIKey = anthKey
@@ -384,6 +436,14 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 		c.Format = FormatBedrockGateway
 		// No public-provider defaults: an absent URL, model or token fails closed.
 		c.BaseURL = strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(c.BaseURL, "/invoke-with-response-stream"), "/invoke"), "/")
+	case "subscription":
+		c.Format = FormatSubscription
+		// Local bridge on the Anthropic wire; never leave it empty (an empty
+		// Anthropic BaseURL falls back to the public api.anthropic.com).
+		c.BaseURL = normalizeSubscriptionBaseURL(c.BaseURL)
+		if c.Model == "" {
+			c.Model = "claude-opus-4-8"
+		}
 	default:
 		c.Format = llm.FormatAnthropic
 		// provider appends "/v1/messages".
@@ -417,6 +477,8 @@ func (c Config) Provider() string {
 		return "ollama"
 	case FormatBedrockGateway:
 		return "bedrock-gateway"
+	case FormatSubscription:
+		return "subscription"
 	}
 	return "anthropic"
 }
@@ -444,6 +506,18 @@ func (c Config) NewProvider() (llm.Provider, error) {
 		}
 		if strings.TrimSpace(apiKey) == "" {
 			apiKey = ollamaPlaceholderKey
+		}
+	} else if wireFormat == FormatSubscription {
+		// The subscription bridge speaks the Anthropic Messages API, so on the
+		// wire this is a plain Anthropic provider pointed at the local bridge. Bundle
+		// the keyless defaults so an empty key/URL can never leak toward the SDK's
+		// env-driven fallbacks (ANTHROPIC_API_KEY, api.anthropic.com).
+		wireFormat = llm.FormatAnthropic
+		if strings.TrimSpace(baseURL) == "" {
+			baseURL = DefaultSubscriptionBaseURL
+		}
+		if strings.TrimSpace(apiKey) == "" {
+			apiKey = subscriptionPlaceholderKey
 		}
 	} else if (wireFormat == llm.FormatOpenAI || wireFormat == llm.FormatOpenAIResponses) && strings.TrimSpace(apiKey) == "" && isLocalEndpoint(baseURL) {
 		apiKey = ollamaPlaceholderKey
