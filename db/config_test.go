@@ -42,23 +42,42 @@ func TestPoolProfilesOrder(t *testing.T) {
 	mk("t-pool-excluded", 0, true, "k3") // excluded despite the top priority
 	mk("t-pool-nokey", 0, false, "")     // no key → cannot serve anything
 
+	// A keyless 'subscription' profile is a local bridge that authenticates
+	// out-of-band (like 'ollama'), so it MUST enter the chain despite having no
+	// api key. Priority 3 places it between hi (0) and lo (5).
+	subID, err := d.SaveProfile(&LLMProfile{
+		Name: "t-pool-sub" + sfx, Format: "subscription", Model: "m", APIKey: "",
+		Priority: 3, PoolExclude: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { deleteTestProfile(t, d, subID) })
+
 	chain, err := d.PoolProfiles()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []int64
+	sawSub := false
 	for _, p := range chain {
 		switch p.Name {
 		case "t-pool-lo" + sfx, "t-pool-hi" + sfx:
 			got = append(got, p.ID)
+		case "t-pool-sub" + sfx:
+			got = append(got, p.ID)
+			sawSub = true
 		case "t-pool-excluded" + sfx:
 			t.Fatal("pool_exclude profile entered the failover chain")
 		case "t-pool-nokey" + sfx:
-			t.Fatal("keyless profile entered the failover chain")
+			t.Fatal("keyless openai profile entered the failover chain")
 		}
 	}
-	if len(got) != 2 || got[0] != hi || got[1] != lo {
-		t.Fatalf("chain order = %v, want [hi=%d lo=%d]", got, hi, lo)
+	if !sawSub {
+		t.Fatal("keyless subscription profile was dropped from the failover chain")
+	}
+	if len(got) != 3 || got[0] != hi || got[1] != subID || got[2] != lo {
+		t.Fatalf("chain order = %v, want [hi=%d sub=%d lo=%d]", got, hi, subID, lo)
 	}
 }
 
