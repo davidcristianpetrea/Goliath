@@ -13,6 +13,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { LLMBackendSelect } from "@/components/llm-backend-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
@@ -58,8 +59,8 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const [preview, setPreview] = React.useState("");
   const [maxTurns, setMaxTurns] = React.useState("0");
   const [runSecs, setRunSecs] = React.useState("600");
-  // "" = follow (unbound); otherwise a profile id string
-  const [llmProfileId, setLlmProfileId] = React.useState("");
+  // null = follow (unbound); otherwise the bound profile's id
+  const [llmProfileId, setLlmProfileId] = React.useState<number | null>(null);
   const [llmProfiles, setLlmProfiles] = React.useState<NonNullable<AgentDetail["llm_profiles"]>>([]);
   const [webSearch, setWebSearch] = React.useState(false);
   const [interactiveShell, setInteractiveShell] = React.useState(false);
@@ -97,7 +98,7 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
         setSkillVisible(d.visibility?.skill ?? []);
         setMaxTurns(String(d.agent?.max_turns ?? 0));
         setRunSecs(String(d.agent?.run_seconds ?? 600));
-        setLlmProfileId(d.agent?.llm_profile_id != null ? String(d.agent.llm_profile_id) : "");
+        setLlmProfileId(d.agent?.llm_profile_id ?? null);
         setLlmProfiles(d.llm_profiles ?? []);
         setWebSearch(!!d.agent?.web_search);
         setInteractiveShell(!!d.agent?.interactive_shell);
@@ -187,12 +188,27 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       toast.error(t("Restore failed: {error}", { error: (e as Error).message }));
     }
   }
+  // The backend applies as soon as it is picked. No reload() here: it would drop unsaved prompt edits.
+  async function bindBackend(next: number | null) {
+    const prev = llmProfileId;
+    const role = detail?.agent?.name ?? agentKey;
+    setLlmProfileId(next);
+    try {
+      await api.saveAgentConfig(agentKey, { llm_profile_id: next });
+      const name = llmProfiles.find((p) => p.id === next)?.name;
+      toast.success(
+        name ? t("{role} now uses {name}", { role, name }) : t("{role} now follows the task / active profile", { role }),
+      );
+      onSaved?.(); // keep the per-role overview on the agents page in sync
+    } catch (e) {
+      setLlmProfileId(prev);
+      toast.error(t("Save failed: {error}", { error: (e as Error).message }));
+    }
+  }
   async function saveConfig() {
     try {
       // Only submit the fields this agent actually displays, to avoid overwriting hidden items (such as max_turns for goals) with defaults.
-      const patch: Parameters<typeof api.saveAgentConfig>[1] = {
-        llm_profile_id: llmProfileId === "" ? null : Number(llmProfileId),
-      };
+      const patch: Parameters<typeof api.saveAgentConfig>[1] = {};
       if (showConfig) {
         patch.max_turns = Math.max(0, Math.floor(Number(maxTurns) || 0));
         patch.run_seconds = Math.max(0, Math.floor(Number(runSecs) || 0));
@@ -274,8 +290,6 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
   const showWebSearch = agentKey !== "goals";
   // interactive shell (persistent PTY session tool family) is likewise open to all agents except goals; no global gate.
   const showInteractiveShell = agentKey !== "goals";
-  // Every agent (including goals/mainagent) runs on some LLM, so the "default model" binding is open to all agents.
-  const showLLM = true;
   // triggers (P3) only attach to custom agents.
   const isCustom = !!detail && !detail.agent?.builtin;
 
@@ -293,35 +307,23 @@ export function AgentEditor({ agentKey, onSaved }: { agentKey: string; onSaved?:
       {/* config + prompt */}
       <TabsContent value="prompt" className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         <div className="grid gap-4">
-          {(showLLM || showConfig || showWebSearch || showInteractiveShell) && (
-            <div className="grid gap-3 rounded-md border p-3">
-              {showLLM && (
-                <div className="grid gap-1.5">
-                  <Label htmlFor="llm-profile" className="text-xs">{t("Default model (LLM profile)")}</Label>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <Select value={llmProfileId || "__follow__"} onValueChange={(v) => setLlmProfileId(v === "__follow__" ? "" : v)}>
-                      <SelectTrigger id="llm-profile" className="h-8 w-72">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="__follow__">{t("Follow task / globally active profile")}</SelectItem>
-                        {llmProfiles.map((p) => (
-                          <SelectItem key={p.id} value={String(p.id)}>
-                            {p.is_default
-                              ? t("{name} ({model}) · default", { name: p.name, model: p.model })
-                              : `${p.name} (${p.model})`}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <span className="text-muted-foreground max-w-md text-xs">
-                      {t(
-                        'Bind a fixed LLM profile to this Agent (click "Save config" to apply). Priority: Agent binding > task/session override > global active.',
-                      )}
-                    </span>
-                  </div>
-                </div>
+          {/* Every agent (including goals/mainagent) runs on some LLM, so every agent has this picker. */}
+          <div className="grid gap-1.5 rounded-md border bg-muted/30 p-3">
+            <Label htmlFor="llm-profile" className="text-sm">{t("Backend for this role")}</Label>
+            <LLMBackendSelect
+              id="llm-profile"
+              value={llmProfileId}
+              profiles={llmProfiles}
+              onValueChange={(next) => void bindBackend(next)}
+            />
+            <span className="text-muted-foreground text-xs">
+              {t(
+                "The LLM account this role runs on; saved as soon as you pick it. Priority: this choice > task/session override > active profile.",
               )}
+            </span>
+          </div>
+          {(showConfig || showWebSearch || showInteractiveShell) && (
+            <div className="grid gap-3 rounded-md border p-3">
               <div className="flex flex-wrap items-end gap-3">
                 {showConfig && (
                   <>
