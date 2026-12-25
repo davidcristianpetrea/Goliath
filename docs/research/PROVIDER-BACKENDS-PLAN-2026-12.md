@@ -10,6 +10,29 @@
 This is **additive**. No existing provider/backend is removed or changed. Every
 Goliath safeguard is untouched by a backend swap (see §6).
 
+> **⚠️ Research update (2026-12-25) — read before acting on this plan.** A dedicated
+> research pass ([SUBSCRIPTION-BRIDGE-SETUP-2026-12.md](./SUBSCRIPTION-BRIDGE-SETUP-2026-12.md))
+> changes two assumptions here:
+> 1. **There is no sturdy, vendor-endorsed Claude Code *subscription bridge* today.**
+>    The sturdy Claude path is an **API key funded by the monthly API credits now
+>    bundled with Max / Ultra / Team plans**, used via the existing `anthropic`
+>    format — **no bridge, no new `subscription` format needed** for that path.
+>    Community bridges (Meridian et al.) exist but are fragile and carry ban risk;
+>    treat them as an optional, supervised extra only. The `subscription` format
+>    shipped here is still the right home for the bridge path *if* the owner wants it.
+> 2. **The "equal-priority accounts round-robin for quota" claim below is overstated.**
+>    The active/default profile is pinned at the head; equal-priority rotation spreads
+>    only the *fallback* tier, and bound-profile fallback is **off by default**
+>    (`llm_pool_bind_fallback`). True per-account quota rotation for the active slot is
+>    part of the "build this next" UX, not free today. The §2/§5 wording is caveated
+>    inline below.
+>
+> Also note: consumer tiers (Pro/Max/Ultra/Team) may have **cyber safeguards that
+> block authorized-pentest work**; the tier that covers it is **Enterprise or the
+> API**, not a consumer subscription. And **Antigravity must not be bridged** (Google
+> ToS prohibits proxying it to an external agent loop) — use a **Gemini API key**
+> instead. See the setup guide for specifics and sources.
+
 Related: [LOCAL-MODELS-AND-AGENT-HARNESSES-2026-12.md] (branch
 `davidcristianpetrea/HarnessDesign`) §2 plumbing, §3.5 subscription CLIs, §5
 tiering; [EVAL-HARNESS-2026-12.md] (quality gate, §7).
@@ -40,7 +63,11 @@ cheaper than metered API.
 - **Failover + rotation**: `llmpool.Pool` (`llmpool/pool.go`) tries members in
   chain order, skipping tripped/over-window ones, and **rotates within an
   equal-priority group** so same-priority profiles share load (`rotateGroups`,
-  `:189`). This is already the "several accounts multiply quota" mechanism.
+  `:189`). ⚠️ **Caveat (2026-12-25):** the active/default profile is pinned at the
+  head and does **not** rotate — only the *fallback* tier spreads across equal
+  priorities, and bound-profile fallback is off by default (`llm_pool_bind_fallback`).
+  So this is a *fallback-load-spread*, not a true even split of the active slot
+  across N accounts; real per-account quota rotation is "build this next."
 - **Per-role binding**: `server.resolveTaskRoleLLM` (`server/task_resolution.go:55`)
   resolves a role to a profile in the order **agent-binding → explicit task chain →
   active/global**. An agent row can pin a profile via `LLMProfileID`.
@@ -163,7 +190,7 @@ Goliath already has the primitives — **a backend account is a profile**:
 | `account list` | profile cards on System → LLM | none |
 | `account select` (active) | `IsDefault` (one active profile) | none |
 | select **per role** | bind a profile to an agent role (`LLMProfileID`, resolved in `task_resolution.go:55`) | expose role→profile binding in the UI more prominently |
-| **rotate across several of one kind** (quota) | give N profiles the **same `Priority`**; `llmpool.rotateGroups` round-robins them | none functionally; see "account group" sugar below |
+| **rotate across several of one kind** (quota) | give N profiles the **same `Priority`**; `llmpool.rotateGroups` round-robins the **fallback tier** (⚠️ not the pinned active/default — see §2 caveat) | true active-slot rotation = "build this next"; see "account group" sugar below |
 | `account rm` | delete profile | none |
 
 So the data model is **largely sufficient already**. The only thing Orca has that
@@ -193,8 +220,10 @@ goliath backend select --role planner --account <id>   # → bind LLMProfileID
 goliath backend select --active <id>                   # → set IsDefault
 goliath backend rm     --account <id>                  # → delete profile
 ```
-Rotation needs no verb: adding two `--kind claude-code` accounts at equal priority
-already round-robins them for quota, exactly like Orca.
+Rotation: adding two `--kind claude-code` accounts at equal priority round-robins
+the **fallback tier** today (⚠️ not the pinned active slot — see the §2 caveat and
+the research update at the top); true per-account active-slot rotation is part of
+"build this next."
 
 ## 6. Safeguards are untouched by a backend swap (confirmed)
 

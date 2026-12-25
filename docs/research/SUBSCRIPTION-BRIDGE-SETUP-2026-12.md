@@ -185,11 +185,11 @@ no surprise releases. **It needs building; nothing here is ready to run.**
 6. **Create → Test connection**, then **Set as active**, or bind it to one role under
    **System → Agent → (agent) → Default model (LLM profile)**.
 
-> **Pool gotcha (Verified in code).** A subscription profile with an **empty key is never used
-> as a failover target**: `PoolProfiles()` only accepts rows with a key, or `ollama`
-> (`db/config.go:169-172`). It still works when active or bound. Filling in the bridge secret
-> (step 4) makes it eligible. The proper fix is to add `subscription` to that SQL condition;
-> this was a docs-only task, so it is **not** changed here.
+> **Pool note (fixed in this PR).** A keyless `subscription` profile is now a valid failover
+> target: `PoolProfiles()` accepts `format IN ('ollama','subscription')` alongside keyed rows
+> (`db/config.go`), so you do **not** need to put the bridge secret in the key field for pool
+> eligibility. (Before this fix a keyless subscription profile was dropped from the chain even
+> as the active/default — it only worked on the direct, non-pool path.)
 
 ## 3. Path B: Gemini via API key (recommended second backend)
 
