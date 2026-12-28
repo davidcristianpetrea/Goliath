@@ -137,3 +137,67 @@ func TestTaskTemplateDisjointPatchesCompose(t *testing.T) {
 		t.Fatalf("disjoint patches lost an update: %+v", got)
 	}
 }
+
+// findTemplateByName returns the seeded template with nkey == taskTemplateNKey(name),
+// or nil.
+func findTemplateByName(t *testing.T, d *DB, name string) *TaskTemplate {
+	t.Helper()
+	list, err := d.ListTaskTemplates()
+	if err != nil {
+		t.Fatalf("list templates: %v", err)
+	}
+	nkey := taskTemplateNKey(name)
+	for _, tmpl := range list {
+		if tmpl.NKey == nkey {
+			return tmpl
+		}
+	}
+	return nil
+}
+
+func TestSeedBuiltinTaskTemplates(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { d.Close() })
+
+	const name = "Authorized web-app penetration test"
+	nkey := taskTemplateNKey(name)
+
+	// Start from the state of a new database: clear the seed flag and any row the
+	// shipped seed would own, and put the database back the same way afterwards.
+	if _, err := d.Exec(`DELETE FROM task_templates WHERE nkey=$1`, nkey); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM settings WHERE key='builtin_task_templates_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.Exec(`DELETE FROM task_templates WHERE nkey=$1`, nkey)
+		_, _ = d.Exec(`DELETE FROM settings WHERE key='builtin_task_templates_v1'`)
+	})
+
+	// First start seeds the preset, chaining recon → hunt → validate → report.
+	if err := d.seedBuiltinTaskTemplates(); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	seeded := findTemplateByName(t, d, name)
+	if seeded == nil {
+		t.Fatalf("seed did not insert the %q template", name)
+	}
+	if seeded.Description == "" || seeded.Goal == "" {
+		t.Fatalf("seeded template missing description/goal: %+v", seeded)
+	}
+
+	// The operator deletes it; the next start must not resurrect it.
+	if _, err := d.DeleteTaskTemplate(seeded.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.seedBuiltinTaskTemplates(); err != nil {
+		t.Fatalf("seed after delete: %v", err)
+	}
+	if again := findTemplateByName(t, d, name); again != nil {
+		t.Fatalf("seed resurrected the %q template after an operator deleted it", name)
+	}
+}
