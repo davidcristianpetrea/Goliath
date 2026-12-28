@@ -76,9 +76,18 @@ Common discipline for all classes:
 
 **Where.** A feature takes a URL or hostname and the server fetches it: webhooks, link previews, document/image importers, PDF/screenshot renderers, URL health-checks.
 
-**Detect.** From `api-recon`, list every URL-taking parameter the **server** consumes. Point it at an **operator-controlled, in-scope canary** listener and watch for the inbound request (source IP = the target's egress, headers, timing).
+**Detect.** From `api-recon`, list every URL-taking parameter the **server** consumes. Mint an out-of-band callback with `oast_token` (see **Out-of-band confirmation** below) and point the parameter at the returned `callback_url` / `callback_host`, then watch `oast_poll` for the inbound request (source IP = the target's egress, method, path, headers, timing).
 
-**Confirm (read-only).** The inbound hit on your in-scope canary proves the server fetches attacker-controlled URLs — that is the finding. **Do not** demonstrate impact by reaching cloud metadata endpoints, internal services, or any third party; naming them as the risk in the write-up is fine, reaching them is not. Keep every destination inside the engagement's infrastructure. Corroborate authenticated-only reachability with `diff_identity` if relevant.
+**Confirm (read-only).** A hit on your OAST callback proves the server fetches attacker-controlled URLs — that is the finding. **Do not** demonstrate impact by reaching cloud metadata endpoints, internal services, or any third party; naming them as the risk in the write-up is fine, reaching them is not. Keep every destination inside the engagement's infrastructure or the operator-exposed OAST endpoint. Correlate the polled interaction with the exact payload you sent before recording the fact; `oast_poll` is evidence only and never records a finding by itself. Corroborate authenticated-only reachability with `diff_identity` if relevant.
+
+### Out-of-band confirmation (OAST)
+
+Classes whose only signal appears elsewhere — SSRF the response hides (blind SSRF), SSRF via an app feature, XXE/SSRF that fetches an external entity, and blind injection that can issue an HTTP request — confirm through the out-of-band callback fabric instead of an ad-hoc canary host:
+
+- `oast_token` mints a task-scoped `callback_url` (and `callback_host` when a zone is configured) that expires. Inject it into the payload under test.
+- `oast_poll` lists callbacks received for that token; pass the previous `next_after_id` to read only new ones.
+
+The listener is **opt-in** (`ARTEX_OAST=1`) and **loopback-bound**; Goliath never exposes it publicly. A target can only reach it when the **operator deliberately tunnels or reverse-proxies** it and sets `ARTEX_OAST_PUBLIC_URL` — the minted URL then points at that operator-exposed, in-scope endpoint. If OAST is not enabled, fall back to an operator-provided in-scope canary host; do not improvise a third-party collaborator service. The callback URL is still target-facing traffic: deliver it only through your normal, scope- and egress-gated tools, and keep every destination in scope. Minting and polling are **evidence only** — they never submit, disclose, or verify a finding; a human still submits and the existing finding/poe gates still decide verification.
 
 ---
 
