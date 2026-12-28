@@ -48,6 +48,7 @@ func TestSeedsReturnSettingsReadError(t *testing.T) {
 		"intercept rules v3":     d.seedDefaultInterceptRulesV3,
 		"persistence rules":      d.seedPersistenceApprovalRules,
 		"target gate exemptions": d.seedTargetGateExemptions,
+		"builtin task templates": d.seedBuiltinTaskTemplates,
 		"interactive shell":      d.seedInteractiveShellDefault,
 		"browser MCP migration":  d.migrateStockBrowserMCP,
 	} {

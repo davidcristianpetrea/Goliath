@@ -265,6 +265,63 @@ RETURNING `+taskTemplateCols,
 	return &t, nil
 }
 
+// seedBuiltinTaskTemplates inserts the shipped engagement presets once on first
+// startup. Gated by a settings flag like the other data seeds (intercept/asset
+// rules, target-gate exemptions): the templates are owned by the operator
+// afterwards, so one they edit or delete is never overwritten or resurrected on
+// restart. Each insert is also ON CONFLICT (nkey) DO NOTHING so a template a user
+// created with the same name is left untouched.
+//
+// Pure data: a seeded template is a reusable description+goal preset. It adds no
+// tool, no scope, and no auto-submit path — a run started from it goes through the
+// same scope/target gate, command gate, finding scope gate, poe/authzdiff
+// validation and human-submission controls as any other task.
+func (d *DB) seedBuiltinTaskTemplates() error {
+	if done, err := d.seedDone("builtin_task_templates_v1"); done || err != nil {
+		return err
+	}
+	templates := []TaskTemplateInput{
+		{
+			Name: "Authorized web-app penetration test",
+			Description: "End-to-end authorized web application engagement. Runs only inside the task's " +
+				"declared scope and under every standing safety gate; a human submits findings to the " +
+				"program — the agent never auto-submits or discloses. Chain: (1) api-recon maps the " +
+				"surface (routes, APIs, parameters, upload/redirect/URL-fetch inputs, template-rendered " +
+				"fields); (2) the web-vuln skill hunts the browser-rendered classes on that surface " +
+				"(reflected/stored/DOM XSS, CSRF, SSTI, SSRF-via-app, clickjacking, CORS misconfig, " +
+				"file-upload, path traversal, prototype pollution, open redirect), driving the existing " +
+				"browser MCP with recording-proxy evidence and read-only confirmation; api-security covers " +
+				"the API-layer auth/authz classes in parallel; (3) validate each candidate — declare the " +
+				"proof level honestly, corroborate access-control findings with diff_identity (two " +
+				"identities), and re-run the adversarial retest — nothing is claimed without a replayable " +
+				"artifact; (4) report draws from the captured evidence and the cited WSTG/CWE ids for a " +
+				"human to review before submission.",
+			Goal: "Produce validated, replayable, in-scope findings for the authorized target with their " +
+				"WSTG/CWE ids and an honestly declared proof level, ready for human review. Stay in scope; " +
+				"never auto-submit; never disclose; confirm non-destructively by default and get operator " +
+				"approval before any persistent or irreversible action; corroborate access-control impact " +
+				"with a second identity before claiming it.",
+		},
+	}
+	for _, in := range templates {
+		in, nkey, err := normalizeTaskTemplateInput(in)
+		if err != nil {
+			return fmt.Errorf("built-in template %q: %w", in.Name, err)
+		}
+		rulesJSON, err := marshalTemplateRules(in.InterceptRules)
+		if err != nil {
+			return err
+		}
+		if _, err := d.Exec(`
+INSERT INTO task_templates(name, nkey, description, goal, category_id, intercept_rules)
+VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT (nkey) DO NOTHING`, in.Name, nkey, in.Description, in.Goal, in.CategoryID, rulesJSON); err != nil {
+			return fmt.Errorf("built-in template %q: %w", in.Name, err)
+		}
+	}
+	return d.SetSetting("builtin_task_templates_v1", "done")
+}
+
 // DeleteTaskTemplate deletes one preset and reports whether it existed.
 func (d *DB) DeleteTaskTemplate(id int64) (bool, error) {
 	result, err := d.Exec(`DELETE FROM task_templates WHERE id=$1`, id)
