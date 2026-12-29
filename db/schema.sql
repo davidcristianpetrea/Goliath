@@ -1556,6 +1556,10 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_output_per_m NUMERIC(12,
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_cache_read_per_m NUMERIC(12,6);
 ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS price_cache_write_per_m NUMERIC(12,6);
 
+-- Optional label grouping profiles into one "backend" with several accounts in the console.
+-- Display only (pool order, rotation and role bindings ignore it); NULL = ungrouped.
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS account_group TEXT;
+
 -- =====================================================================
 -- RSI lesson library (shadow mode)
 -- Deterministic, evidence-gated lessons extracted from closed tasks. A

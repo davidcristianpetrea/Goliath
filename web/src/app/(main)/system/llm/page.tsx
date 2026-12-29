@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import {
+  CopyPlusIcon,
   Loader2Icon,
   PlugZapIcon,
   PlusIcon,
@@ -28,9 +29,11 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
+import { cooldownText, groupProfiles, healthOf, isLocalBaseUrl, nextAccountName } from "@/lib/llm-accounts";
+import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride, ProfileUsage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+import { BackendCard } from "./_components/backend-card";
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
 import { setVisibleInterval } from "@/lib/polling";
 
@@ -82,12 +85,6 @@ const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: "max", label: "max" },
 ];
 
-function cooldownText(secs: number) {
-  if (secs <= 0) return "";
-  if (secs < 60) return t("{n}s", { n: secs });
-  return t("{n}min", { n: Math.ceil(secs / 60) });
-}
-
 const PROVIDER_PRESETS: Array<{
   id: string;
   label: string;
@@ -112,50 +109,6 @@ const PROVIDER_PRESETS: Array<{
   { id: "anthropic", label: "Anthropic", format: "anthropic", baseUrl: "", defaultName: "Anthropic" },
   { id: "openai", label: "OpenAI", format: "openai", baseUrl: "https://api.openai.com/v1", defaultName: "OpenAI" },
 ];
-
-function isLocalBaseUrl(raw?: string): boolean {
-  if (!raw) return false;
-  try {
-    const u = new URL(raw.trim());
-    const h = u.hostname.toLowerCase();
-    if (h === "localhost" || h.endsWith(".localhost") || h === "127.0.0.1" || h === "::1" || h === "[::1]") {
-      return true;
-    }
-    return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h);
-  } catch {
-    return false;
-  }
-}
-
-// The "healthy or not" badge a profile shows on its card. A profile without a Key cannot send any request at all — say that before the breaker;
-// the exception is Ollama and local/LAN OpenAI-compatible servers, which are callable without a key. The other states come from the pool's breaker
-// records (with polling off no new records appear, so "healthy" = no known failure).
-type Health = { label: string; cls: string; hint?: string };
-function healthOf(p: LLMProfile, m?: LLMPoolMember): Health {
-  const keylessOK = p.format === "ollama" || p.format === "subscription" || ((p.format === "openai" || p.format === "openai-responses") && isLocalBaseUrl(p.base_url));
-  if (!p.api_key_hint && !keylessOK) {
-    return {
-      label: t("No Key configured"),
-      cls: "border-muted-foreground/40 text-muted-foreground",
-      hint: t("No API Key set; cannot be called"),
-    };
-  }
-  if (m?.state === "tripped") {
-    return {
-      label: m.cooldown_secs > 0 ? t("Tripped · {cooldown}", { cooldown: cooldownText(m.cooldown_secs) }) : t("Tripped"),
-      cls: "border-destructive/50 text-destructive",
-      hint: m.last_error,
-    };
-  }
-  if (m?.state === "degraded") {
-    return {
-      label: t("Degraded · failed {count} times", { count: m.fails }),
-      cls: "border-amber-500/50 text-amber-600 dark:text-amber-400",
-      hint: m.last_error,
-    };
-  }
-  return { label: t("Healthy"), cls: "border-emerald-500/50 text-emerald-600 dark:text-emerald-400" };
-}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Pool settings drawer
@@ -387,23 +340,71 @@ function PoolSheet({
   );
 }
 
+// The group a new account and its still ungrouped source profile share: the provider's name when the
+// endpoint identifies it, otherwise the source profile's own name. (Several presets use the same local
+// address, so a local endpoint identifies nothing.)
+function suggestGroup(p: LLMProfile): string {
+  const url = (p.base_url ?? "").trim().replace(/\/+$/, "");
+  const preset = isLocalBaseUrl(url) ? undefined : PROVIDER_PRESETS.find((x) => x.format === p.format && x.baseUrl === url);
+  return preset?.label ?? p.name;
+}
+
+// A stored profile as a save request that changes only its group. The key, the custom headers and the
+// (masked) proxy are not readable here; sent like this, the server keeps the stored ones.
+function regroupRequest(p: LLMProfile, group: string): Parameters<typeof api.saveLLMProfile>[0] {
+  return {
+    id: Number(p.id),
+    name: p.name,
+    format: p.format,
+    model: p.model,
+    account_group: group,
+    base_url: p.base_url ?? "",
+    proxy: p.proxy ?? "",
+    api_key: "",
+    rate_per_second: p.rate_per_second,
+    rate_per_minute: p.rate_per_minute,
+    context_window_k: p.context_window_k ?? 0,
+    thinking_type: p.thinking_type ?? "",
+    reasoning_effort: p.reasoning_effort ?? "",
+    priority: p.priority ?? 0,
+    pool_exclude: p.pool_exclude ?? false,
+    streaming: p.streaming ?? true,
+    max_tokens: p.max_tokens ?? 0,
+    max_tokens_field: p.max_tokens_field ?? "",
+    session_header_key: p.session_header_key ?? "",
+    user_agent: p.user_agent ?? "",
+    retry: p.retry ?? ZERO_OVERRIDE,
+  };
+}
+
+// What "add another account" starts from: the profile to copy the settings of, and a free name.
+type AccountDraft = { source: LLMProfile; name: string };
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Model profile drawer (create / edit share the same form)
 // ─────────────────────────────────────────────────────────────────────────────
 
 function ProfileSheet({
   profile,
+  draft,
+  groups,
   open,
   onOpenChange,
   onSaved,
 }: {
   profile: LLMProfile | null; // null = create
+  draft: AccountDraft | null; // create only: another account of the same backend as draft.source
+  groups: string[]; // existing account groups, offered as suggestions
   open: boolean;
   onOpenChange: (o: boolean) => void;
   onSaved: (id: string) => void;
 }) {
   const isNew = !profile;
+  const source = isNew ? draft?.source : undefined;
+  // What tells two accounts of a keyless backend apart is their endpoint, not a key.
+  const sourceKeyless = source?.format === "subscription" || source?.format === "ollama";
   const [name, setName] = React.useState("");
+  const [accountGroup, setAccountGroup] = React.useState(""); // backend this account belongs to; empty = ungrouped
   const [format, setFormat] = React.useState<ProfileFormat>("anthropic");
   const [model, setModel] = React.useState("");
   const [baseUrl, setBaseUrl] = React.useState("");
@@ -438,43 +439,47 @@ function ProfileSheet({
   // the drawer is a clean start, leaving no leftovers from the previous profile.
   React.useEffect(() => {
     if (!open) return;
-    setName(profile?.name ?? "");
+    // Another account starts from its source's settings. Its key, custom headers and proxy never come
+    // along: the key is what differs, and the server only ever returns the other two masked.
+    const from = profile ?? draft?.source;
+    setName(profile?.name ?? draft?.name ?? "");
+    setAccountGroup(from ? from.account_group || (profile ? "" : suggestGroup(from)) : "");
     setFormat(
-      profile?.format === "openai" || profile?.format === "openai-responses" || profile?.format === "ollama" || profile?.format === "bedrock-gateway" || profile?.format === "subscription"
-        ? profile.format
+      from?.format === "openai" || from?.format === "openai-responses" || from?.format === "ollama" || from?.format === "bedrock-gateway" || from?.format === "subscription"
+        ? from.format
         : "anthropic",
     );
-    setModel(profile?.model ?? "");
-    setBaseUrl(profile?.base_url ?? "");
+    setModel(from?.model ?? "");
+    setBaseUrl(from?.base_url ?? "");
     setProxy(profile?.proxy ?? "");
-    setRps(String(profile?.rate_per_second ?? 0));
-    setRpm(String(profile?.rate_per_minute ?? 0));
-    setCw(String(profile?.context_window_k ?? 0));
+    setRps(String(from?.rate_per_second ?? 0));
+    setRpm(String(from?.rate_per_minute ?? 0));
+    setCw(String(from?.context_window_k ?? 0));
     setPrices({
-      input: String(profile?.price_input_per_m ?? 0),
-      output: String(profile?.price_output_per_m ?? 0),
-      cacheRead: String(profile?.price_cache_read_per_m ?? 0),
-      cacheWrite: String(profile?.price_cache_write_per_m ?? 0),
+      input: String(from?.price_input_per_m ?? 0),
+      output: String(from?.price_output_per_m ?? 0),
+      cacheRead: String(from?.price_cache_read_per_m ?? 0),
+      cacheWrite: String(from?.price_cache_write_per_m ?? 0),
     });
-    setThinkingType(fromStore(profile?.thinking_type));
-    setEffort(fromStore(profile?.reasoning_effort));
-    setPriority(String(profile?.priority ?? 0));
-    setPoolExclude(profile?.pool_exclude ?? false);
-    setStreaming(profile?.streaming ?? true);
-    setMaxTokens(String(profile?.max_tokens ?? 0));
-    setMaxTokensField(fromStore(profile?.max_tokens_field));
-    setSessionHeaderKey(profile?.session_header_key ?? "");
-    setUserAgent(profile?.user_agent ?? "");
+    setThinkingType(fromStore(from?.thinking_type));
+    setEffort(fromStore(from?.reasoning_effort));
+    setPriority(String(from?.priority ?? 0));
+    setPoolExclude(from?.pool_exclude ?? false);
+    setStreaming(from?.streaming ?? true);
+    setMaxTokens(String(from?.max_tokens ?? 0));
+    setMaxTokensField(fromStore(from?.max_tokens_field));
+    setSessionHeaderKey(from?.session_header_key ?? "");
+    setUserAgent(from?.user_agent ?? "");
     setCustomHeaders("");
     setClearCustomHeaders(false);
-    setRetry(profile?.retry ?? ZERO_OVERRIDE);
+    setRetry(from?.retry ?? ZERO_OVERRIDE);
     setApiKey("");
     setKeyHint(profile?.api_key_hint ?? "");
     setModels([]);
     setModelContextK({});
     setModelsOpen(false);
     setModelQuery("");
-  }, [open, profile]);
+  }, [open, profile, draft]);
 
   const profileId = profile ? Number(profile.id) : undefined;
 
@@ -554,6 +559,7 @@ function ProfileSheet({
       const { id } = await api.saveLLMProfile({
         ...(profile ? { id: Number(profile.id) } : {}),
         name: name.trim(),
+        account_group: accountGroup.trim(),
         format,
         model: model.trim(),
         base_url: baseUrl.trim(),
@@ -586,6 +592,14 @@ function ProfileSheet({
         toast.success(
           profile?.is_default ? t("Saved; the active profile takes effect immediately, no restart needed") : t("Saved"),
         );
+      // The first extra account turns its source into a backend too, so the two show up together.
+      if (source && !source.account_group && accountGroup.trim()) {
+        try {
+          await api.saveLLMProfile(regroupRequest(source, accountGroup.trim()));
+        } catch (e) {
+          toast.error(t("Could not add {name} to the group: {error}", { name: source.name, error: (e as Error).message }));
+        }
+      }
       onSaved(String(id));
       onOpenChange(false);
     } catch (e) {
@@ -614,15 +628,47 @@ function ProfileSheet({
     keyPlaceholder = t("Set ({hint}); leave empty to keep it", { hint: keyHint });
   }
 
+  const keyField = (
+    <div className="grid gap-2">
+      <Label htmlFor="p-api-key">
+        {keyLabel}
+      </Label>
+      <Input
+        id="p-api-key"
+        type="password"
+        placeholder={keyPlaceholder}
+        value={apiKey}
+        onChange={(e) => setApiKey(e.target.value)}
+        // A masked field with no autocomplete hint looks like this site's
+        // login password: password managers fill it and Save persists the
+        // wrong secret over the stored key. new-password keeps them out.
+        autoComplete="new-password"
+        spellCheck={false}
+        data-1p-ignore="true"
+        data-lpignore="true"
+      />
+    </div>
+  );
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
         side="right"
         className="flex flex-col gap-0 p-0 data-[side=right]:min-w-[420px] data-[side=right]:sm:max-w-xl"
+        onOpenAutoFocus={(e) => {
+          // For another account this is usually the only field left to fill in.
+          if (!source) return;
+          e.preventDefault();
+          document.getElementById(sourceKeyless ? "p-base-url" : "p-api-key")?.focus();
+        }}
       >
         <SheetHeader className="px-4">
           <SheetTitle className="flex items-center gap-2">
-            {isNew ? t("New model profile") : t("Edit: {name}", { name: profile?.name ?? "" })}
+            {source
+              ? t("Add another account")
+              : isNew
+                ? t("New model profile")
+                : t("Edit: {name}", { name: profile?.name ?? "" })}
             {profile?.is_default && (
               <Badge variant="outline" className="border-amber-400/50 text-amber-500">
                 {t("Active")}
@@ -630,36 +676,42 @@ function ProfileSheet({
             )}
           </SheetTitle>
           <SheetDescription>
-            {isNew
-              ? t("New profiles are not activated automatically; use 'Set as active' on its card to enable it.")
-              : t("Click save after editing; saving the active profile takes effect immediately for all agents.")}
+            {source
+              ? sourceKeyless
+                ? t("Copied from {name}. It needs no key: set the base URL of the new account's own endpoint.", { name: source.name })
+                : t("Copied from {name}. Enter the new account's key; everything else is already filled in.", { name: source.name })
+              : isNew
+                ? t("New profiles are not activated automatically; use 'Set as active' on its card to enable it.")
+                : t("Click save after editing; saving the active profile takes effect immediately for all agents.")}
           </SheetDescription>
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-4">
-          <div className="grid gap-1.5">
-            <Label className="text-muted-foreground text-xs">{t("Quick provider presets")}</Label>
-            <div className="flex flex-wrap gap-1.5">
-              {PROVIDER_PRESETS.map((preset) => (
-                <Button
-                  key={preset.id}
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  onClick={() => {
-                    setFormat(preset.format);
-                    setBaseUrl(preset.baseUrl);
-                    if (!name.trim() && preset.defaultName) setName(preset.defaultName);
-                    if (preset.rpm) setRpm(preset.rpm);
-                    if (preset.cw) setCw(preset.cw);
-                    if (preset.maxTokens) setMaxTokens(preset.maxTokens);
-                  }}
-                >
-                  {preset.label}
-                </Button>
-              ))}
+          {!source && (
+            <div className="grid gap-1.5">
+              <Label className="text-muted-foreground text-xs">{t("Quick provider presets")}</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {PROVIDER_PRESETS.map((preset) => (
+                  <Button
+                    key={preset.id}
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setFormat(preset.format);
+                      setBaseUrl(preset.baseUrl);
+                      if (!name.trim() && preset.defaultName) setName(preset.defaultName);
+                      if (preset.rpm) setRpm(preset.rpm);
+                      if (preset.cw) setCw(preset.cw);
+                      if (preset.maxTokens) setMaxTokens(preset.maxTokens);
+                    }}
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="grid gap-2">
@@ -687,6 +739,41 @@ function ProfileSheet({
                 </SelectContent>
               </Select>
             </div>
+          </div>
+
+          {source && !sourceKeyless && keyField}
+          {source?.proxy_set && (
+            <p role="alert" className="text-amber-600 text-xs dark:text-amber-400">
+              {t("{name} uses a proxy. It is not copied: enter it below, or this account connects directly.", { name: source.name })}
+            </p>
+          )}
+          {source?.custom_headers_set && (
+            <p role="alert" className="text-amber-600 text-xs dark:text-amber-400">
+              {t("{name} has custom gateway headers. They are not copied: enter them again below if this account needs them.", { name: source.name })}
+            </p>
+          )}
+
+          <div className="grid gap-2">
+            <Label htmlFor="p-account-group">{t("Account group (optional)")}</Label>
+            <Input
+              id="p-account-group"
+              list="p-account-groups"
+              maxLength={64}
+              placeholder={t("e.g. Claude API keys")}
+              value={accountGroup}
+              onChange={(e) => setAccountGroup(e.target.value)}
+              autoComplete="off"
+            />
+            <datalist id="p-account-groups">
+              {groups.map((g) => (
+                <option key={g} value={g} />
+              ))}
+            </datalist>
+            <p className="text-muted-foreground text-xs">
+              {source && !source.account_group && accountGroup.trim()
+                ? t("{name} joins this group too, so both accounts show as one backend.", { name: source.name })
+                : t("Profiles with the same group show as one backend with several accounts. It is only a label: it does not change which account is used or how failover works.")}
+            </p>
           </div>
 
           <div className="grid gap-2">
@@ -839,25 +926,7 @@ function ProfileSheet({
             </p>
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">
-              {keyLabel}
-            </Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyPlaceholder}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              // A masked field with no autocomplete hint looks like this site's
-              // login password: password managers fill it and Save persists the
-              // wrong secret over the stored key. new-password keeps them out.
-              autoComplete="new-password"
-              spellCheck={false}
-              data-1p-ignore="true"
-              data-lpignore="true"
-            />
-          </div>
+          {(!source || sourceKeyless) && keyField}
 
           <div className="grid gap-4 sm:grid-cols-3">
             <div className="grid gap-2">
@@ -1080,10 +1149,18 @@ export default function LLMPage() {
   // from "Edit X" to "New". editing = null means create.
   const [editOpen, setEditOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<LLMProfile | null>(null);
+  const [draft, setDraft] = React.useState<AccountDraft | null>(null);
+  const [usage, setUsage] = React.useState<ProfileUsage[]>([]);
   const openEditor = React.useCallback((p: LLMProfile | null) => {
     setEditing(p);
+    setDraft(null);
     setEditOpen(true);
   }, []);
+  function addAccount(source: LLMProfile) {
+    setEditing(null);
+    setDraft({ source, name: nextAccountName(source.name, profiles.map((p) => p.name)) });
+    setEditOpen(true);
+  }
 
   const loadPool = React.useCallback(async () => {
     try {
@@ -1095,7 +1172,12 @@ export default function LLMPage() {
 
   const load = React.useCallback(async () => {
     try {
-      setProfiles(await api.llmProfiles());
+      const list = await api.llmProfiles();
+      setProfiles(list);
+      // Only the backend cards show usage.
+      if (list.some((p) => p.account_group)) {
+        api.usageStats(1).then((u) => setUsage(u.by_profile ?? [])).catch(() => {});
+      }
     } catch {
       /* ignore */
     }
@@ -1138,6 +1220,9 @@ export default function LLMPage() {
   }
 
   const poolOn = pool?.enabled ?? false;
+  const { backends, ungrouped } = React.useMemo(() => groupProfiles(profiles), [profiles]);
+  const active = profiles.find((p) => p.is_default);
+  const activeHealth = active && healthOf(active, health.get(active.id));
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
@@ -1171,17 +1256,41 @@ export default function LLMPage() {
           <TabsTrigger value="retry">{t("Retry & backoff")}</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="profiles" className="mt-4">
+        <TabsContent value="profiles" className="mt-4 grid gap-4">
+          {backends.length > 0 && (
+            <>
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <StarIcon className={cn("size-4", active ? "fill-amber-400 text-amber-400" : "text-muted-foreground")} />
+                {active ? (
+                  <>
+                    <span>{rich(t("Active now: <b>{name}</b>", { name: active.name }))}</span>
+                    <code className="font-mono text-muted-foreground text-xs">{active.model}</code>
+                    <Badge variant="outline" className={activeHealth?.cls} title={activeHealth?.hint}>
+                      {activeHealth?.label}
+                    </Badge>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">{t("No active profile")}</span>
+                )}
+              </div>
+              {backends.map((b) => (
+                <BackendCard
+                  key={b.group}
+                  backend={b}
+                  health={health}
+                  usage={usage}
+                  poolOn={poolOn}
+                  onAdd={() => addAccount(b.accounts[0])}
+                  onEdit={openEditor}
+                  onActivate={(p) => void activate(p.id, p.name)}
+                  onRemove={(p) => void remove(p)}
+                />
+              ))}
+              {ungrouped.length > 0 && <h2 className="mt-2 font-medium text-sm">{t("Other profiles")}</h2>}
+            </>
+          )}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {[...profiles]
-              .sort((a, b) =>
-                a.is_default !== b.is_default
-                  ? a.is_default
-                    ? -1
-                    : 1
-                  : (a.priority ?? 0) - (b.priority ?? 0) || Number(a.id) - Number(b.id),
-              )
-              .map((p) => {
+            {ungrouped.map((p) => {
               const h = healthOf(p, health.get(p.id));
               return (
                 // biome-ignore lint/a11y/useSemanticElements: the card contains its own action buttons; a native <button> would nest buttons (invalid HTML)
@@ -1191,6 +1300,8 @@ export default function LLMPage() {
                   tabIndex={0}
                   onClick={() => openEditor(p)}
                   onKeyDown={(e) => {
+                    // Enter on one of the card's own buttons is that button's click, not the card's.
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       openEditor(p);
@@ -1261,6 +1372,18 @@ export default function LLMPage() {
                       <Button
                         size="icon"
                         variant="outline"
+                        aria-label={t("Add another account")}
+                        title={t("Add another account")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          addAccount(p);
+                        }}
+                      >
+                        <CopyPlusIcon />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="outline"
                         aria-label={t("Delete profile")}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1287,7 +1410,7 @@ export default function LLMPage() {
         </TabsContent>
       </Tabs>
 
-      <ProfileSheet profile={editing} open={editOpen} onOpenChange={setEditOpen} onSaved={() => void load()} />
+      <ProfileSheet profile={editing} draft={draft} groups={backends.map((b) => b.group)} open={editOpen} onOpenChange={setEditOpen} onSaved={() => void load()} />
       <PoolSheet open={poolOpen} onOpenChange={setPoolOpen} pool={pool} onReload={loadPool} />
     </div>
   );

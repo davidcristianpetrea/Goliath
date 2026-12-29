@@ -263,10 +263,12 @@ Validate a subscription backend the same way any model config is validated, via
    shaped like `bedrock_gateway.go`, so the subscription path isn't hostage to a
    community proxy's churn. Add a real connection-test that surfaces bridge-down vs
    auth-expired distinctly.
-2. **`account_group` column + grouped "backend" cards** in System → LLM: N accounts
+2. ✅ **Built** (migration `0018`; label only, no rotation change) — **`account_group`
+   column + grouped "backend" cards** in System → LLM: N accounts
    under one switcher, combined quota/health, one-click "add another account of this
    kind," mirroring Orca's status-bar switcher.
-3. **Per-role picker** surfaced in the agent editor (planner / worker / mainagent →
+3. ✅ **Built** (System → Agents "Backend per role" card and the agent editor, both
+   writing `LLMProfileID`) — **Per-role picker** surfaced in the agent editor (planner / worker / mainagent →
    backend), so "which backend each role uses" is one dropdown, not a buried binding.
 4. **Rotation policy** beyond equal-priority round-robin: optional per-account
    daily-quota caps so a subscription that hits its cap trips cleanly to the next

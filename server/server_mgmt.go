@@ -593,6 +593,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	for _, p := range profs {
 		llmProfiles = append(llmProfiles, map[string]any{
 			"id": p.ID, "name": p.Name, "model": p.Model, "is_default": p.IsDefault,
+			"account_group": p.AccountGroup,
 		})
 	}
 	writeJSON(w, 200, map[string]any{
@@ -2129,6 +2130,9 @@ func (s *Server) pgListProfiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"profiles": llmProfileDTOs(ps)})
 }
 
+// maxAccountGroupLen bounds the group label so it stays usable as a card title.
+const maxAccountGroupLen = 64
+
 func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
@@ -2151,6 +2155,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		PriceOutputPerM     *float64 `json:"price_output_per_m"`
 		PriceCacheReadPerM  *float64 `json:"price_cache_read_per_m"`
 		PriceCacheWritePerM *float64 `json:"price_cache_write_per_m"`
+		// Same for the group label: a client that predates it must not ungroup
+		// the profile by leaving it out. An explicit "" ungroups.
+		AccountGroup *string `json:"account_group"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
@@ -2208,7 +2215,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		p.Priority = 0
 	}
 	var stored *db.LLMProfile
-	if p.ID != 0 && (body.PriceInputPerM == nil || body.PriceOutputPerM == nil || body.PriceCacheReadPerM == nil || body.PriceCacheWritePerM == nil) {
+	if p.ID != 0 && (body.PriceInputPerM == nil || body.PriceOutputPerM == nil || body.PriceCacheReadPerM == nil || body.PriceCacheWritePerM == nil || body.AccountGroup == nil) {
 		var err error
 		if stored, err = pg.ProfileByID(p.ID); err != nil {
 			writeErr(w, 500, err.Error())
@@ -2233,6 +2240,14 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	price(body.PriceOutputPerM, &p.PriceOutputPerM, old.PriceOutputPerM)
 	price(body.PriceCacheReadPerM, &p.PriceCacheReadPerM, old.PriceCacheReadPerM)
 	price(body.PriceCacheWritePerM, &p.PriceCacheWritePerM, old.PriceCacheWritePerM)
+	p.AccountGroup = old.AccountGroup
+	if body.AccountGroup != nil {
+		p.AccountGroup = strings.TrimSpace(*body.AccountGroup)
+	}
+	if utf8.RuneCountInString(p.AccountGroup) > maxAccountGroupLen {
+		writeErr(w, 400, fmt.Sprintf("account group is too long (at most %d characters)", maxAccountGroupLen))
+		return
+	}
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
 	}

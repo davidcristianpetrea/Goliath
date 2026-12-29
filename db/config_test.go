@@ -229,3 +229,76 @@ func indexOf(s, sub string) int {
 	}
 	return -1
 }
+
+// The account_group label round-trips through every write path (insert, update
+// keeping the key, update replacing the key), is trimmed, and is stored as NULL
+// when empty so an ungrouped profile looks exactly like one saved before 0018.
+func TestProfileAccountGroupRoundTrip(t *testing.T) {
+	d, err := Open(testDSN(t))
+	if err != nil {
+		SkipPGUnavailable(t, err)
+	}
+	defer d.Close()
+
+	p := &LLMProfile{Name: "t-account-group", Format: "anthropic", Model: "m", APIKey: "k-one", Streaming: true}
+	id, err := d.SaveProfile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTestProfile(t, d, id)
+
+	check := func(when, want string) {
+		t.Helper()
+		got, err := d.ProfileByID(id)
+		if err != nil || got == nil {
+			t.Fatalf("%s: ProfileByID: %+v %v", when, got, err)
+		}
+		if got.AccountGroup != want {
+			t.Fatalf("%s: account group = %q, want %q", when, got.AccountGroup, want)
+		}
+		var isNull bool
+		if err := d.QueryRow(`SELECT account_group IS NULL FROM llm_profiles WHERE id=$1`, id).Scan(&isNull); err != nil {
+			t.Fatal(err)
+		}
+		if isNull != (want == "") {
+			t.Fatalf("%s: account_group IS NULL = %v for %q", when, isNull, want)
+		}
+	}
+	check("insert without a group", "")
+
+	p.ID, p.APIKey, p.AccountGroup = id, "", "  Claude API  "
+	if _, err := d.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	check("update keeping the key", "Claude API")
+
+	p.APIKey, p.AccountGroup = "k-two", "Claude keys"
+	if _, err := d.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	check("update replacing the key", "Claude keys")
+	if got, _ := d.ProfileByID(id); got.APIKey != "k-two" {
+		t.Fatalf("api key = %q, want k-two", got.APIKey)
+	}
+
+	p.APIKey, p.AccountGroup = "", ""
+	if _, err := d.SaveProfile(p); err != nil {
+		t.Fatal(err)
+	}
+	check("ungroup", "")
+
+	second, err := d.SaveProfile(&LLMProfile{Name: "t-account-group-2", Format: "anthropic", Model: "m", APIKey: "k", AccountGroup: "Claude API"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deleteTestProfile(t, d, second)
+	list, err := d.ListProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range list {
+		if q.ID == second && q.AccountGroup != "Claude API" {
+			t.Fatalf("list account group after insert = %q", q.AccountGroup)
+		}
+	}
+}

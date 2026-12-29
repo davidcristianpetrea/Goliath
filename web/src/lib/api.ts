@@ -1253,6 +1253,7 @@ export const api = {
     name: string;
     format: string;
     model: string;
+    account_group?: string; // label shared by the accounts of one backend; "" = ungrouped, omitted on update = unchanged
     base_url?: string;
     proxy?: string;
     api_key?: string; // blank on update keeps the existing key

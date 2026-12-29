@@ -1228,8 +1228,11 @@ export interface LLMProfile {
   name: string;
   format: "openai" | "anthropic" | "openai-responses" | "ollama" | "bedrock-gateway" | "subscription";
   base_url?: string;
-  proxy?: string;
+  proxy?: string; // masked when set
+  proxy_set?: boolean;
   model: string;
+  // Label shared by the accounts of one backend; ""/absent = ungrouped. Display only.
+  account_group?: string;
   api_key_hint?: string;
   rate_per_second: number;
   rate_per_minute: number;
@@ -1362,7 +1365,7 @@ export interface AgentDetail {
   versions: PromptVersion[];
   visibility: { mcp: number[]; skill: string[] };
   // Bindable LLM profile candidates (for the "default model" dropdown); the current binding is agent.llm_profile_id
-  llm_profiles?: { id: number; name: string; model: string; is_default: boolean }[];
+  llm_profiles?: { id: number; name: string; model: string; is_default: boolean; account_group?: string }[];
   wrapup_prompt?: string; // saved wrap-up prompt (empty = built-in default)
   wrapup_default?: string; // built-in default wrap-up prompt (placeholder / restore default)
   wrapup_max_turns?: number; // saved wrap-up turn count (0 = built-in default)
