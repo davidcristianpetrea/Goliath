@@ -33,6 +33,7 @@ import (
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/metrics"
+	"github.com/Autumn-27/artex/oast"
 	"github.com/Autumn-27/artex/report"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
@@ -61,6 +62,12 @@ type Server struct {
 	isolation IsolationStatus // result of the startup isolation self-test (isolation.go); zero when not run
 
 	chatBridges *chatBridgeRunner // inbound chat bridges (issue #5); nil without PostgreSQL
+
+	// oast is the opt-in out-of-band callback listener. nil unless ARTEX_OAST=1
+	// (and PostgreSQL is configured); loopback-bound, never auto-exposed. Its
+	// oast_token / oast_poll tools are added to agents via hostTools() only when
+	// this is non-nil, so the feature stays fully off by default.
+	oast *oast.OAST
 
 	setupMu    sync.Mutex
 	setupToken string // one-time token POST /api/auth/init requires; empty when none is active
@@ -297,6 +304,22 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		// and only allowlisted chats are served; long polling only, so no inbound port is opened.
 		s.chatBridges = newChatBridgeRunner(m.pg)
 		go s.chatBridges.Run(s.ctx)
+		// OAST out-of-band callback fabric: OFF unless ARTEX_OAST=1. When enabled it
+		// binds loopback only (FromEnv/validateConfig refuse any non-loopback host),
+		// so Goliath never opens an inbound internet port — an operator deliberately
+		// tunnels it to receive external callbacks. Its oast_token/oast_poll tools are
+		// surfaced to agents only while s.oast is non-nil (see hostTools), and captured
+		// hits are evidence only: nothing here submits, discloses or verifies a finding.
+		if cfg, ok := oast.FromEnv(); ok {
+			o, err := oast.Open(m.pg, cfg)
+			if err != nil {
+				log.Printf("[oast] disabled: %v", err)
+			} else {
+				s.oast = o
+				log.Printf("[oast] loopback callback listener on %s (public_url=%q)", o.Addr(), o.PublicURL())
+				go func() { <-s.ctx.Done(); _ = o.Close() }()
+			}
+		}
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
 	}
 	// precedence: persisted DB config > env.

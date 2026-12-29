@@ -45,6 +45,12 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.repeaterTools()...) // Burp-style Repeater (gated tamper/replay), bound to worker/pentest
 	tools = append(tools, s.platformTools()...) // platform operation tools (create/edit skills/tools/MCP, for Auto)
+	// OAST tools surface only while the opt-in listener is running (ARTEX_OAST=1);
+	// per-agent binding in the tools table still decides who sees them. Like the
+	// traffic tools, an off-feature binding simply never surfaces the tool.
+	if s.oast != nil {
+		tools = append(tools, s.oast.Tools()...)
+	}
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] load failed: %v", err)

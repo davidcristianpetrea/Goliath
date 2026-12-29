@@ -10,6 +10,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/oast"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
@@ -252,6 +253,19 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 	for _, t := range traffic.SeedToolMetas() {
 		schema, _ := json.Marshal(t.InputSchema())
 		if err := pg.SeedTool(t.Name(), t.Description(), schema, trafficAgents); err != nil {
+			log.Printf("[tools] seed %s failed: %v", t.Name(), err)
+		}
+	}
+	// Seed the OAST host tools (oast_token / oast_poll) so they're bindable per-agent
+	// like the traffic tools. Default binding = the agents that can run the web-vuln
+	// skill (pentest + worker), so its blind classes can confirm out of the box. The
+	// rows always exist, but the tools only reach an agent when the opt-in listener is
+	// running (hostTools() adds them only when ARTEX_OAST=1), so a seed with the
+	// feature off surfaces nothing.
+	oastAgents, _ := json.Marshal([]string{"pentest", "worker"})
+	for _, t := range oast.SeedToolMetas() {
+		schema, _ := json.Marshal(t.InputSchema())
+		if err := pg.SeedTool(t.Name(), t.Description(), schema, oastAgents); err != nil {
 			log.Printf("[tools] seed %s failed: %v", t.Name(), err)
 		}
 	}
