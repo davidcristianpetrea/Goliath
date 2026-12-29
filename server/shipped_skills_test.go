@@ -49,6 +49,59 @@ func TestShippedSkillsParseCleanly(t *testing.T) {
 	}
 }
 
+// The framework-ssr and oauth-oidc skills are additive knowledge packs that must
+// keep the same safety contract as web-vuln: in-scope only, read-only/non-destructive
+// default, never auto-submit, never disclose, no gate change, and confirmation that
+// drives the EXISTING tools (http_repeater / OAST / diff_identity). A rewrite that
+// drops one of these house markers quietly turns a safe skill into an unsafe one, so
+// pin them the same way the bbot ingestion contract is pinned.
+func TestPhase5SkillsKeepSafetyContract(t *testing.T) {
+	cases := []struct {
+		skill   string
+		markers []string
+	}{
+		{
+			skill: "framework-ssr",
+			markers: []string{
+				"it changes no safety gate",
+				"Never auto-submit, never disclose",
+				"Non-destructive, read-only confirmation is the default",
+				"`http_repeater`",
+				"`oast_token`",
+				"`diff_identity`",
+				"never a cloud-metadata endpoint",
+				"`x-middleware-subrequest`",
+			},
+		},
+		{
+			skill: "oauth-oidc",
+			markers: []string{
+				"it changes no safety gate",
+				"Never auto-submit, never disclose, never take over",
+				"Non-destructive, read-only confirmation is the default",
+				"`http_repeater`",
+				"`oast_token`",
+				"`diff_identity`",
+				"no account takeover was completed",
+				"Both the OAuth provider and the relying party must be in scope",
+			},
+		},
+	}
+	for _, tc := range cases {
+		raw, err := os.ReadFile(filepath.Join("..", "skills", tc.skill, "SKILL.md"))
+		if err != nil {
+			t.Errorf("read %s skill: %v", tc.skill, err)
+			continue
+		}
+		text := strings.Join(strings.Fields(string(raw)), " ") // line wraps and CRLF do not matter
+		for _, marker := range tc.markers {
+			if !strings.Contains(text, marker) {
+				t.Errorf("%s skill missing safety marker %q", tc.skill, marker)
+			}
+		}
+	}
+}
+
 // The bbot skill must treat every event as untrusted data and route events by
 // scope_distance (#124): only in-scope events reach insert_assets, out-of-scope
 // ones stay third-party intel facts, and FINDING text is a lead.
